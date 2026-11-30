@@ -201,13 +201,13 @@ def main():
     held = None
     if a.dictation_key:
         try:
-            import keyboard
+            from . import platforms
             from .dictation import Dictation
 
             dictation = Dictation(stt_text, assistant.router.ws.state, assistant.router.ws.journal)
-            held = lambda: keyboard.is_pressed(a.dictation_key)  # noqa: E731
-        except ImportError:
-            print('dictation off: pip install keyboard', flush=True)
+            held = platforms.hold_key(a.dictation_key)
+        except ImportError as exc:
+            print('dictation off: %s' % exc, flush=True)
     print('VOICE LOOP ready: say "Эй, Джарвис"' + (' | hold %s to dictate' % a.dictation_key.upper() if held else ''),
           flush=True)
     while True:

@@ -2,7 +2,7 @@
 # macOS/Linux counterpart of jarvis_boot.ps1: one logon entry point for all of JARVIS,
 # with a lightweight watchdog.
 #   1) waits (up to WAIT_SECONDS) for DNS + Tailscale, because at logon both are often not ready yet
-#   2) starts the phone side (jarvis_phone_start.sh --no-voice-loop) unless the gateway already answers
+#   2) starts the phone side (jarvis_phone_start.sh) unless the gateway already answers
 #   3) warms the local Ollama model so the first phone question is fast
 #   4) every 30 s: restarts the phone side if the gateway died (at most 5 restarts per 10 min)
 # Usage: scripts/jarvis_boot.sh [--once] [--wait SECONDS]
@@ -67,7 +67,7 @@ fi
 
 start_phone() {
     log 'gateway down -> start phone side'
-    "$DEV/scripts/jarvis_phone_start.sh" --no-voice-loop >>"$LOG" 2>&1 || log 'phone start failed'
+    "$DEV/scripts/jarvis_phone_start.sh" >>"$LOG" 2>&1 || log 'phone start failed'
 }
 
 # 2-4) start + watch (at most 5 restarts per 10 min)

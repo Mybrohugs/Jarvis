@@ -12,7 +12,8 @@ pywebpush          # iPhone push notifications
 faster-whisper     # "Hey JARVIS" speech recognition
 openwakeword       # "Hey JARVIS" wake word
 sounddevice        # microphone
-keyboard           # hold-to-dictate (F9); on macOS needs accessibility rights
+keyboard; sys_platform == 'win32'  # hold-to-dictate (F9) and synthetic keys
+pynput; sys_platform != 'win32'     # same on macOS/Linux (Accessibility + Input Monitoring)
 winrt-runtime; sys_platform == 'win32'      # music in any player (Windows media controls)
 winrt-Windows.Media.Control; sys_platform == 'win32'
 winrt-Windows.Foundation; sys_platform == 'win32'
