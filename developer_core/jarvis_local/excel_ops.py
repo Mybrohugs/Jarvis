@@ -38,7 +38,7 @@ def _number(v):
     if isinstance(v, (int, float)):
         return float(v)
     if isinstance(v, str):
-        s = v.replace(' ', '').replace(' ', '').replace(',', '.').rstrip('₽р$€')
+        s = v.replace(' ', '').replace(' ', '').replace(',', '.').rstrip('₽р$€')
         if re.fullmatch(r'-?\d+(?:\.\d+)?', s):
             return float(s)
     return None
@@ -55,7 +55,7 @@ def _fmt(x):
 def _cell_value(text):
     """Spoken cell text -> number / date / text. Text starting with '=' stays text (see _put): no formulas."""
     t = str(text).strip()
-    if re.fullmatch(r'-?\d[\d\s ]*', t):
+    if re.fullmatch(r'-?\d[\d\s ]*', t):
         return int(re.sub(r'\s', '', t))
     # 29.10 / 29.10.2026 is a date (Russian decimals use a comma: 3,5)
     m = re.fullmatch(r'(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?', t)
@@ -66,7 +66,7 @@ def _cell_value(text):
             return datetime.date(y, int(m.group(2)), int(m.group(1)))
         except ValueError:
             pass
-    if re.fullmatch(r'-?\d[\d\s ]*[.,]\d+', t):
+    if re.fullmatch(r'-?\d[\d\s ]*[.,]\d+', t):
         return float(re.sub(r'\s', '', t).replace(',', '.'))
     return t
 
@@ -81,10 +81,11 @@ def _put(sheet, row, col, value):
 
 
 class ExcelOps:
-    def __init__(self, ws, explorer=None, start=os.startfile, titles=None, sleep=time.sleep):
+    def __init__(self, ws, explorer=None, start=None, titles=None, sleep=time.sleep):
+        from . import platforms
         self.ws = ws
         self.explorer = explorer or Explorer(ws)
-        self.start, self.sleep = start, sleep
+        self.start, self.sleep = start or platforms.open_path, sleep
         if titles is None:
             from .apps import window_titles as titles
         self.titles = titles

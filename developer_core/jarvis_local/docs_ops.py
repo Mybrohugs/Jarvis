@@ -42,11 +42,12 @@ def _locked(p):
 
 
 class DocsOps:
-    def __init__(self, ws, explorer=None, start=os.startfile, titles=None, sleep=time.sleep, run=subprocess.run,
+    def __init__(self, ws, explorer=None, start=None, titles=None, sleep=time.sleep, run=subprocess.run,
                  ask=None):
+        from . import platforms
         self.ws = ws
         self.explorer = explorer or Explorer(ws)
-        self.start, self.sleep, self.run = start, sleep, run
+        self.start, self.sleep, self.run = start or platforms.open_path, sleep, run
         self.ask = ask  # tests inject the model call
         if titles is None:
             from .apps import window_titles as titles
@@ -247,8 +248,9 @@ class DocsOps:
     def ocr(self, name, session):
         """A scanned PDF -> a new searchable '<name> (текст).pdf' via OCRmyPDF (Russian + English) in Docker."""
         key, p = self.find(name, ('.pdf',))
-        docker = Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs' / 'DockerDesktop' / 'resources' / 'bin' / 'docker.exe'
-        if not docker.is_file():
+        from . import platforms
+        docker = platforms.docker_cli()
+        if not docker.is_file() and not __import__('shutil').which(str(docker)):
             raise Denied('Для распознавания нужен Docker Desktop')
         dst = self.explorer._free_name(p.parent, p.stem + ' (текст).pdf')
         approved = session.confirm({'task': 'pdf-ocr', 'file': p.name, 'to': dst.name, 'folder': TITLES[key],
