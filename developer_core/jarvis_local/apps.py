@@ -11,7 +11,9 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import time
+from . import platforms
 from .session import Denied
 
 HOME = Path.home()
@@ -19,33 +21,58 @@ FOLDERS = {'загрузки': HOME / 'Downloads', 'документы': HOME / 
            'изображения': HOME / 'Pictures', 'картинки': HOME / 'Pictures', 'фото': HOME / 'Pictures',
            'музыка': HOME / 'Music', 'видео': HOME / 'Videos'}
 FOLDER_TITLES = {'Downloads': 'Загрузки', 'Documents': 'Документы', 'Desktop': 'Рабочий стол',
-                 'Pictures': 'Изображения', 'Music': 'Музыка', 'Videos': 'Видео'}  # Russian Explorer titles
+                 'Pictures': 'Изображения', 'Music': 'Музыка', 'Videos': 'Видео'}  # Russian Explorer/Finder titles
 SITES = {'youtube': 'https://www.youtube.com', 'ютуб': 'https://www.youtube.com', 'гугл': 'https://www.google.com',
          'google': 'https://www.google.com', 'яндекс': 'https://ya.ru', 'почту': 'https://mail.google.com',
          'почта': 'https://mail.google.com', 'gmail': 'https://mail.google.com', 'вк': 'https://vk.com',
          'вконтакте': 'https://vk.com', 'кинопоиск': 'https://www.kinopoisk.ru', 'github': 'https://github.com',
          'гитхаб': 'https://github.com', 'карты': 'https://yandex.ru/maps', 'погоду': 'https://yandex.ru/pogoda'}
-APPS = {  # spoken name -> (launch target, window-title marker for verification)
-    'excel': ('excel', 'Excel'), 'эксель': ('excel', 'Excel'), 'word': ('winword', 'Word'), 'ворд': ('winword', 'Word'),
+APPS = {  # spoken name -> (launch token, window-title marker for verification); tokens are per-OS, see launch()
+    'excel': ('excel', 'Excel'), 'эксель': ('excel', 'Excel'), 'word': ('word', 'Word'), 'ворд': ('word', 'Word'),
     'телеграм': ('telegram', 'Telegram'), 'telegram': ('telegram', 'Telegram'),
     'калькулятор': ('calc', 'Калькулятор'),  # "блокнот" stays with the JARVIS Notepad tab operator
-    'проводник': ('explorer', ''), 'браузер': ('https://ya.ru', ''),
+    'проводник': ('files', ''), 'браузер': ('https://ya.ru', ''),
+}
+# launch token -> ShellExecute verb (Windows) / application name (macOS)
+LAUNCH = {
+    'win32': {'excel': 'excel', 'word': 'winword', 'calc': 'calc', 'files': 'explorer'},
+    'darwin': {'excel': 'app:Microsoft Excel', 'word': 'app:Microsoft Word', 'calc': 'app:Calculator',
+               'files': 'app:Finder'},
+    'linux': {'excel': 'libreoffice --calc', 'word': 'libreoffice --writer', 'calc': 'gnome-calculator',
+              'files': 'xdg-open'},
 }
 OPEN_EXT = {'.docx', '.doc', '.xlsx', '.xls', '.csv', '.pdf', '.txt', '.md', '.pptx', '.jpg', '.jpeg', '.png',
             '.gif', '.webp', '.mp3', '.mp4', '.mkv', '.avi', '.mov', '.wav', '.flac'}
 
 
-def telegram_exe():
-    p = Path(os.environ.get('APPDATA', '')) / 'Telegram Desktop' / 'Telegram.exe'
-    return str(p) if p.is_file() else 'tg://'
+def launch(token):
+    """An allowlisted launch token -> what this OS actually starts."""
+    if token == 'telegram':
+        return platforms.telegram_app()
+    table = LAUNCH['win32' if platforms.IS_WINDOWS else 'darwin' if platforms.IS_MACOS else 'linux']
+    return table[token]
+
+
+def default_start(target):
+    """os.startfile equivalent: also understands 'app:Name' (macOS/Linux app launches)."""
+    if isinstance(target, str) and target.startswith('app:'):
+        name = target[4:]
+        if platforms.IS_MACOS:
+            subprocess.Popen(['open', '-a', name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+            return
+        cmd = name.split()
+        if not cmd or not __import__('shutil').which(cmd[0]):
+            raise platforms.Unsupported('Application not found: ' + name)
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    if target == 'xdg-open':  # Linux "file manager": open the home folder
+        target = str(HOME)
+    platforms.open_path(target)
 
 
 def window_titles():
-    import win32gui
-    out = []
-    win32gui.EnumWindows(lambda h, acc: acc.append(win32gui.GetWindowText(h))
-                         if win32gui.IsWindowVisible(h) and win32gui.GetWindowText(h) else None, out)
-    return out
+    return platforms.window_titles()
 
 
 def resolve(target):
@@ -56,18 +83,16 @@ def resolve(target):
     if t in SITES:
         return 'site', SITES[t], ''
     if t in APPS:
-        launch, marker = APPS[t]
-        if launch == 'telegram':
-            launch = telegram_exe()
-        return ('site' if launch.startswith('https://') else 'app'), launch, marker
+        value = launch(APPS[t][0])
+        return ('site' if value.startswith('https://') else 'app'), value, APPS[t][1]
     raise Denied('Этого нет в разрешённом списке. Могу открыть: папки (%s), сайты (%s), программы (%s).'
                  % (', '.join(sorted(set(FOLDERS))[:6]), ', '.join(sorted({'ютуб', 'гугл', 'яндекс', 'почту', 'вк'})),
                     'Excel, Word, Telegram, калькулятор, блокнот'))
 
 
 class Apps:
-    def __init__(self, ws, start=os.startfile, titles=window_titles, sleep=time.sleep, keys=None):
-        self.ws, self.start, self.titles, self.sleep = ws, start, titles, sleep
+    def __init__(self, ws, start=None, titles=window_titles, sleep=time.sleep, keys=None):
+        self.ws, self.start, self.titles, self.sleep = ws, start or default_start, titles, sleep
         self.keys = keys
 
     def _verify(self, marker, wait=6.0):
@@ -98,9 +123,9 @@ class Apps:
             raise Denied('Сначала найдите файл: «найди на компьютере …»') from None
         if type(index) is not int or not 1 <= index <= len(files):
             raise Denied('Нет файла с таким номером')
-        from .pc_tools import SENSITIVE
+        from .pc_tools import sensitive
         path = Path(files[index - 1])
-        if path.suffix.lower() not in OPEN_EXT or SENSITIVE.search(str(path)) or path.is_symlink() or not path.is_file():
+        if path.suffix.lower() not in OPEN_EXT or sensitive(str(path)) or path.is_symlink() or not path.is_file():
             raise Denied('Этот файл открывать не буду (тип %s)' % (path.suffix or 'без расширения'))
         self.start(str(path))
         ok = self._verify(path.stem[:30])
@@ -113,7 +138,13 @@ class Apps:
         if send is None:
             import keyboard
             send = keyboard.send
-        send('windows+d')
+        combo = 'windows+d' if platforms.IS_WINDOWS else ('command+f3' if platforms.IS_MACOS else 'super+d')
+        try:
+            send(combo)
+        except Exception as exc:  # e.g. macOS needs accessibility rights for synthetic keys
+            self.ws.journal.record('desktop-show', 'WARN', reason=type(exc).__name__, rollback=[])
+            return {'status': 'WARN',
+                    'speech': 'Не смог свернуть окна: нет доступа к клавиатуре (проверьте разрешения системы).'}
         self.ws.journal.record('desktop-show', 'PASS', rollback=[])
         return {'status': 'PASS', 'speech': 'Свернул все окна.'}
 
