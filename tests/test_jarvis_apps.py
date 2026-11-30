@@ -3,11 +3,14 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from developer_core.jarvis_local.apps import Apps, resolve
+from developer_core.jarvis_local import platforms
+from developer_core.jarvis_local.apps import Apps, launch, resolve
 from developer_core.jarvis_local.intent import understand
 from developer_core.jarvis_local.phone_executor import ALLOWED, validate
 from developer_core.jarvis_local.router import UnifiedTaskRouter
 from developer_core.jarvis_local.session import Denied, TrustedLocalSession
+
+DESKTOP_COMBO = 'windows+d' if platforms.IS_WINDOWS else ('command+f3' if platforms.IS_MACOS else 'super+d')
 
 
 class AppsTests(unittest.TestCase):
@@ -19,7 +22,7 @@ class AppsTests(unittest.TestCase):
 
         def start(target):
             self.started.append(target)
-            self.windows.append({'excel': 'Книга1 - Excel', 'winword': 'Документ1 - Word'}.get(target, 'Загрузки')
+            self.windows.append({launch('excel'): 'Книга1 - Excel', launch('word'): 'Документ1 - Word'}.get(target, 'Загрузки')
                                 if not str(target).endswith('.docx') else 'отчёт.docx - Word')
         self.router._apps = Apps(self.router.ws, start=start, titles=lambda: list(self.windows), sleep=lambda s: None,
                                  keys=self.keys.append)
@@ -42,7 +45,7 @@ class AppsTests(unittest.TestCase):
     def test_open_app_is_verified_and_journaled(self):
         out = self.run_phrase('открой эксель')
         self.assertEqual((out['verified'], out['speech']), (True, 'Открыл эксель.'))
-        self.assertEqual(self.started, ['excel'])
+        self.assertEqual(self.started, [launch('excel')])
         self.assertEqual(self.router.ws.journal.entries()[-1]['task'], 'app-open')
         self.assertTrue(self.run_phrase('открой папку загрузки')['verified'])
 
@@ -64,7 +67,7 @@ class AppsTests(unittest.TestCase):
 
     def test_desktop_and_window_list(self):
         self.assertEqual(self.run_phrase('сверни все окна')['speech'], 'Свернул все окна.')
-        self.assertEqual(self.keys, ['windows+d'])
+        self.assertEqual(self.keys, [DESKTOP_COMBO])
         self.windows.append('Telegram')
         self.assertIn('Telegram', self.run_phrase('какие программы открыты')['speech'])
 

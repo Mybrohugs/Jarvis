@@ -1,16 +1,18 @@
-# Core (Windows, Python 3.13)
+# Core (Windows 11 / macOS, Python 3.12+)
 numpy
-pywin32
+pywin32; sys_platform == 'win32'
 python-pptx
 python-docx
 Pillow
+pypdf
+openpyxl
 # Optional features
 anthropic          # speeches and presentations (Claude API)
 pywebpush          # iPhone push notifications
 faster-whisper     # "Hey JARVIS" speech recognition
 openwakeword       # "Hey JARVIS" wake word
 sounddevice        # microphone
-keyboard           # hold-to-dictate (F9)
-winrt-runtime      # music in any player (Windows media controls)
-winrt-Windows.Media.Control
-winrt-Windows.Foundation
+keyboard           # hold-to-dictate (F9); on macOS needs accessibility rights
+winrt-runtime; sys_platform == 'win32'      # music in any player (Windows media controls)
+winrt-Windows.Media.Control; sys_platform == 'win32'
+winrt-Windows.Foundation; sys_platform == 'win32'
