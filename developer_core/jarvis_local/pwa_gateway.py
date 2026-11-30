@@ -351,7 +351,9 @@ def plural(n, one, few, many):
     return few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many
 
 
-ACCESS_LOG = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'JARVIS' / 'gateway.log'
+from . import platforms as _platforms
+
+ACCESS_LOG = _platforms.data_dir() / 'gateway.log'  # %LOCALAPPDATA%\JARVIS or ~/Library/Application Support/JARVIS
 
 
 def access_log(line, path):
@@ -680,7 +682,7 @@ def main():
     if not 1024 <= a.port <= 65535:
         raise SystemExit('port must be 1024..65535')
     server = build(a.workspace, os.environ.get('JARVIS_PWA_TOKEN', ''), a.port, a.allow_host, allow_origins=a.allow_origin)
-    server.log_path = ACCESS_LOG  # %LOCALAPPDATA%\JARVIS\gateway.log: path, status, ms only
+    server.log_path = ACCESS_LOG  # per-OS data dir (platforms.data_dir): path, status, ms only
     print('JARVIS PWA on http://127.0.0.1:%d (phone: via private HTTPS proxy only)' % a.port, flush=True)
     print('PAIRING CODE: %s  (10 minutes, single use)' % server.pairing.code, flush=True)
     try:  # the console runs minimized at logon: the owner (or Claude at the owner's request) reads it here
