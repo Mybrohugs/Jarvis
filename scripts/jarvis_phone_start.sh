@@ -60,7 +60,7 @@ fi
 
 # Voice server on 127.0.0.1:10791: the Gemini voice if its key is stored (Keychain on macOS)
 if [ -f "$DEV/.gemini-dev/gemini-key.bin" ]; then
-    start_bg voice "$PY" -B -m developer_core.jarvis_local.gemini_voice serve --port 10791
+    start_bg voice "$PY" -B -m developer_core.jarvis_local.gemini_voice serve --port 10791 --voice Algenib --effect film-3
 fi
 
 # "Hey JARVIS" voice loop, if its packages are installed
