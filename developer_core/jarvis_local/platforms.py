@@ -45,7 +45,7 @@ def open_path(target):
 
 # ---- per-user data directory (logs, key blobs) ----
 def data_dir(app='JARVIS'):
-    """%LOCALAPPDATA%\\JARVIS on Windows, ~/Library/Application Support/JARVIS on macOS."""
+    """%LOCALAPPDATA%\JARVIS on Windows, ~/Library/Application Support/JARVIS on macOS."""
     if IS_WINDOWS:
         base = os.environ.get('LOCALAPPDATA') or str(Path.home() / 'AppData' / 'Local')
         return Path(base) / app
@@ -184,6 +184,57 @@ def unprotect_data(blob_path, label):
             raise Unsupported('Keychain has no secret for ' + label)
         return proc.stdout.rstrip('\n')
     raise Unsupported('No secret store backend on this OS')
+
+
+# ---- synthetic keys (show-desktop combo, dictation paste, hold-to-dictate) ----
+# Windows uses the `keyboard` package. That package's macOS backend hard-crashes modern
+# macOS at import time, so elsewhere JARVIS uses pynput (needs Accessibility for sending,
+# Input Monitoring for global listening).
+def send_combo(combo):
+    """Send a key combo like 'command+f3' / 'ctrl+v' as if typed by the user."""
+    if IS_WINDOWS:
+        import keyboard
+        keyboard.send(combo)
+        return
+    from pynput.keyboard import Controller, Key
+    parts = str(combo).lower().split('+')
+    mods = {'command': Key.cmd, 'cmd': Key.cmd, 'super': Key.cmd, 'windows': Key.cmd,
+            'ctrl': Key.ctrl, 'control': Key.ctrl, 'alt': Key.alt, 'option': Key.alt,
+            'shift': Key.shift}
+    held = [mods[p] for p in parts[:-1] if p in mods]
+    key = getattr(Key, parts[-1], None) or parts[-1]  # Key.f3 etc., or a plain character
+    ctl = Controller()
+    for m in held:
+        ctl.press(m)
+    ctl.press(key)
+    ctl.release(key)
+    for m in reversed(held):
+        ctl.release(m)
+
+
+def hold_key(name):
+    """Return held()->bool for a physical key like 'f9'. Listener starts immediately."""
+    name = str(name).lower()
+    if IS_WINDOWS:
+        import keyboard
+        return lambda: keyboard.is_pressed(name)
+    from pynput.keyboard import Key, Listener
+    target = getattr(Key, name, None) or name
+    state = {'held': False}
+
+    def _match(k):
+        return k == target or getattr(k, 'char', None) == name
+
+    def on_press(k):
+        if _match(k):
+            state['held'] = True
+
+    def on_release(k):
+        if _match(k):
+            state['held'] = False
+
+    Listener(on_press=on_press, on_release=on_release, daemon=True).start()
+    return lambda: state['held']
 
 
 # ---- misc paths ----

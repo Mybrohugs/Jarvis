@@ -136,8 +136,7 @@ class Apps:
     def show_desktop(self):
         send = self.keys
         if send is None:
-            import keyboard
-            send = keyboard.send
+            send = platforms.send_combo
         combo = 'windows+d' if platforms.IS_WINDOWS else ('command+f3' if platforms.IS_MACOS else 'super+d')
         try:
             send(combo)

@@ -42,9 +42,8 @@ def _set_clip(text):
 
 
 def _ctrl_v():
-    import keyboard
     from . import platforms
-    keyboard.send('ctrl+v' if platforms.IS_WINDOWS else 'command+v')
+    platforms.send_combo('ctrl+v' if platforms.IS_WINDOWS else 'command+v')
 
 
 def paste(text, get_clip=_get_clip, set_clip=_set_clip, send=_ctrl_v, sleep=time.sleep):
