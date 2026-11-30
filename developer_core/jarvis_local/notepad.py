@@ -57,6 +57,12 @@ class NotepadOperator:
         self.dir.mkdir(exist_ok=True)
         self.current = self.dir / 'current.json'
 
+    @staticmethod
+    def _guard():
+        import os
+        if os.name != 'nt':
+            raise Denied('Оператор Блокнота работает только в Windows (UIA). На macOS: «создай документ» в документах.')
+
     def _target(self):
         try:
             name = json.loads(self.current.read_text(encoding='utf-8'))['file']
@@ -67,6 +73,7 @@ class NotepadOperator:
         return name
 
     def inspect(self):
+        self._guard()
         name = self._target()
         proc = self.run([powershell(), '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File',
                          str(SCRIPT), '-FileName', name, '-Inspect'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -80,6 +87,7 @@ class NotepadOperator:
 
     def open(self):
         """Creates an empty JARVIS file and opens it as a Notepad tab (no text is written)."""
+        self._guard()
         name = 'jarvis-' + secrets.token_hex(6) + '.txt'
         path = self.dir / name
         with path.open('x', encoding='utf-8'):

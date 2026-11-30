@@ -46,20 +46,62 @@ def merge(out, parts):
 
 
 def topdf(src, out):
-    import pythoncom
-    import win32com.client
-    pythoncom.CoInitialize()
-    word = win32com.client.DispatchEx('Word.Application')  # own instance: the owner's open Word is not touched
-    try:
-        word.Visible = False
-        word.DisplayAlerts = 0
-        doc = word.Documents.Open(src, ConfirmConversions=False, ReadOnly=True, AddToRecentFiles=False, Visible=False)
+    if sys.platform == 'win32':
+        import pythoncom
+        import win32com.client
+        pythoncom.CoInitialize()
+        word = win32com.client.DispatchEx('Word.Application')  # own instance: the owner's open Word is not touched
         try:
-            doc.ExportAsFixedFormat(out, 17)  # wdExportFormatPDF
+            word.Visible = False
+            word.DisplayAlerts = 0
+            doc = word.Documents.Open(src, ConfirmConversions=False, ReadOnly=True, AddToRecentFiles=False,
+                                      Visible=False)
+            try:
+                doc.ExportAsFixedFormat(out, 17)  # wdExportFormatPDF
+            finally:
+                doc.Close(False)
         finally:
-            doc.Close(False)
-    finally:
-        word.Quit()
+            word.Quit()
+        return info(out) | {'text': ''}
+    if sys.platform == 'darwin':
+        return _topdf_mac(src, out)
+    return _topdf_soffice(src, out)
+
+
+def _topdf_soffice(src, out):
+    """LibreOffice headless conversion (macOS/Linux, and Windows without Word)."""
+    import shutil
+    import subprocess
+    soffice = shutil.which('soffice') or shutil.which('libreoffice')
+    if soffice is None:
+        raise RuntimeError('no converter: install Word or LibreOffice')
+    subprocess.run([soffice, '--headless', '--convert-to', 'pdf', '--outdir',
+                    os.path.dirname(os.path.abspath(out)), os.path.abspath(src)],
+                   check=True, capture_output=True, timeout=300)
+    produced = os.path.splitext(os.path.abspath(src))[0] + '.pdf'
+    produced = os.path.join(os.path.dirname(os.path.abspath(out)), os.path.basename(produced))
+    if os.path.abspath(produced) != os.path.abspath(out):
+        if os.path.exists(out):
+            os.unlink(out)
+        os.rename(produced, out)
+    return info(out) | {'text': ''}
+
+
+def _topdf_mac(src, out):
+    import shutil
+    from pathlib import Path
+    if not Path('/Applications/Microsoft Word.app').is_dir():
+        return _topdf_soffice(src, out)
+    if shutil.which('osascript') is None:
+        raise RuntimeError('no converter: osascript missing')
+    script = ('tell application "Microsoft Word"\n'
+              '  open (POSIX file "%s")\n'
+              '  set theDoc to active document\n'
+              '  save as theDoc file name (POSIX file "%s") file format format PDF\n'
+              '  close theDoc saving no\n'
+              'end tell') % (os.path.abspath(src), os.path.abspath(out))
+    import subprocess
+    subprocess.run(['osascript', '-e', script], check=True, capture_output=True, timeout=300)
     return info(out) | {'text': ''}
 
 

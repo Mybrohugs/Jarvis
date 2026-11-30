@@ -29,16 +29,16 @@ def say(text, speak=fetch_speech, play=None):
     except Exception:
         return False
     if play is None:
-        import winsound
-        play = lambda b: winsound.PlaySound(b, winsound.SND_MEMORY)  # noqa: E731
+        from . import platforms
+        play = platforms.play_wav
     play(data)
     return True
 
 
 def beep():
     try:
-        import winsound
-        winsound.Beep(880, 120)
+        from . import platforms
+        platforms.beep(880, 120)
     except Exception:
         pass
 
