@@ -18,7 +18,7 @@ from .session import Denied, TrustedLocalSession
 RATE = 16000
 FRAME = 1280  # 80 ms, what openWakeWord expects
 READ_TASKS = ('status', 'doctor', 'briefing', 'media-status', 'audit', 'phone-queue', 'profile-show')
-WAKE_THRESHOLD = 0.5
+WAKE_THRESHOLD = 0.4  # quiet laptop mics peak ~0.45; lower = more sensitive, still few false fires
 
 
 def say(text, speak=fetch_speech, play=None):
