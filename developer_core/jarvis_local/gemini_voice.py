@@ -39,7 +39,7 @@ DEFAULT_EFFECT = 'robot-3'  # film-assistant polish + strong machine timbre, cho
 VOICES = ('Charon', 'Orus', 'Iapetus', 'Algenib', 'Rasalgethi', 'Sadaltager', 'Gacrux', 'Schedar',
           'Alnilam', 'Enceladus', 'Umbriel', 'Achird', 'Algieba', 'Fenrir', 'Puck', 'Kore')
 STYLE = ('Спокойный, вежливый и уверенный британский дворецкий-ассистент: ровный бархатный голос, '
-         'лёгкая ирония, без спешки, чёткая дикция.')
+         'лёгкая ирония, чёткая дикция, темп чуть быстрее обычного, без долгих пауз.')
 MAX_TEXT = 1000
 # Long answers (web answers are up to 900 chars) go to the local Piper voice: Gemini needs 7-13 s per
 # sentence and its free tier is ~10 phrases/day, so the phone heard one sentence and then silence.
@@ -49,7 +49,7 @@ LONG_TEXT = 250
 # only take the style as an instruction in front of the text.
 MODELS = (('gemini-3.8-flash-tts', True), ('gemini-3.8-flash-lite-tts', True),
           ('gemini-3.1-flash-tts-preview', False), ('gemini-2.5-flash-preview-tts', False))
-INLINE_STYLE = 'Say in a calm, warm, low British butler voice, in Russian: '
+INLINE_STYLE = 'Say in a calm, warm, low British butler voice, slightly faster than usual, in Russian: '
 REST_S = 1800  # a model that answered 429 is skipped for half an hour
 # offline fallback: frequent replies pre-recorded with the local Qwen3-TTS voice (qwen_bank.py)
 LOCAL_BANK = Path.home() / 'Documents' / 'Codex' / 'JARVIS-my-voice' / 'local_voice' / 'bank'
