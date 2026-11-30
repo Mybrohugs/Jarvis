@@ -103,12 +103,15 @@
 ### Безопасность
 - **Trusted Local Session:** опасные действия подтверждаются кодом с клавиатуры компьютера. Телефон и голос могут выполнять только короткий разрешённый список.
 - Ничего не зарегистрировано во внешних точках входа (Telegram, MCP, мобильный шлюз) — проверяется автоматически.
-- Ключи (Gemini, Claude, Pexels, Sony, Telegram, Яндекс) хранятся зашифрованными DPAPI Windows и нигде не выводятся.
+- Ключи (Gemini, Claude, Pexels, Sony, Telegram, Яндекс) хранятся зашифрованными (DPAPI в Windows, Keychain в macOS) и нигде не выводятся.
 - Журнал `audit.jsonl`: каждое действие, отказ и ошибка; откат по SHA-256.
 - В репозитории нет ключей, записей голоса, моделей, личного профиля и адресов домашней сети.
 
+### Платформы
+Основная цель — Windows 11; код также работает в macOS (проверено на MacBook): запуск программ через `open`, буфер обмена через `pbcopy`/`pbpaste`, поиск файлов через Spotlight, музыка через AppleScript (Spotify, Музыка), голосовые ответы через `afplay`, ключи в Keychain. Старт при входе: `scripts/jarvis_boot.sh` (аналог `jarvis_boot.ps1`); телефонная сторона: `scripts/jarvis_phone_start.sh`. Операторы Windows-UIA (Блокнот, тестовое окно) остаются Windows-only и вежливо сообщают об этом.
+
 ### Проверки
-- В этой версии 147 автотестов (`python -m unittest discover -s tests`): 133 проходят, 14 пропускаются без закрытого кода или реального оборудования. В полной приватной сборке их 459. Модульные тесты, тесты с подменой внешних сервисов, проверка набора русских команд.
+- В этой версии 201 автотест (`python -m unittest discover -s tests`): 187 проходят, 14 пропускаются без закрытого кода или реального оборудования (одинаково на Windows и macOS). В полной приватной сборке их 459. Модульные тесты, тесты с подменой внешних сервисов, проверка набора русских команд.
 - Проверено на реальной системе:
   - клик в тестовом окне и самопроверка Блокнота;
   - чтение телевизора и изменение громкости через очередь с телефона;
@@ -215,12 +218,15 @@ Features that need them report "not installed".
 ### Security
 - **Trusted Local Session:** risky actions need a code typed at the PC keyboard. Phone and voice can run only a short allow-list.
 - Not registered with any remote entry point (Telegram, MCP, mobile gateway); this is checked automatically.
-- Keys (Gemini, Claude, Pexels, Sony, Telegram, Yandex) are encrypted with Windows DPAPI and never printed.
+- Keys (Gemini, Claude, Pexels, Sony, Telegram, Yandex) are stored encrypted (DPAPI on Windows, Keychain on macOS) and never printed.
 - An `audit.jsonl` journal records every action, refusal and failure; rollback is verified by SHA-256.
 - The repository holds no keys, voice recordings, models, personal profile data or home network addresses.
 
+### Platforms
+The main target is Windows 11; the code also runs on macOS: apps launch via `open`, clipboard via `pbcopy`/`pbpaste`, file search via Spotlight, music via AppleScript (Spotify, Music), voice replies via `afplay`, keys in the Keychain. Logon start: `scripts/jarvis_boot.sh` (the `jarvis_boot.ps1` counterpart); phone side: `scripts/jarvis_phone_start.sh`. The Windows UIA operators (Notepad, test window) stay Windows-only and say so politely.
+
 ### Testing
-- 147 automated tests in this edition (`python -m unittest discover -s tests`): 133 pass, 14 are skipped without the private modules or real hardware. The full private build has 459. Unit tests, tests with external services replaced by fakes, and the Russian command set.
+- 201 automated tests in this edition (`python -m unittest discover -s tests`): 187 pass, 14 are skipped without the private modules or real hardware (same on Windows and macOS). The full private build has 459. Unit tests, tests with external services replaced by fakes, and the Russian command set.
 - Verified on the real system:
   - a click in the test window and the Notepad self-test;
   - reading the TV and changing the volume through the phone queue;
