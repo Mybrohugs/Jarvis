@@ -2,8 +2,9 @@
 
 Same HTTP contract as voice_server.py (127.0.0.1:10791, GET /health, POST /speak -> audio/wav),
 so the gateway, executor and voice loop need no changes. The API key is stored with Windows
-user DPAPI in <DEV>/.gemini-dev and is never printed or logged. Only the reply text JARVIS is
-about to say is sent to Google; replies are cached by text hash, so frequent phrases are sent once.
+user DPAPI in <DEV>/.gemini-dev (the macOS Keychain on a Mac) and is never printed or logged.
+Only the reply text JARVIS is about to say is sent to Google; replies are cached by text hash,
+so frequent phrases are sent once.
 
   python -m developer_core.jarvis_local.gemini_voice set-key        (asks for the key, hidden input)
   python -m developer_core.jarvis_local.gemini_voice samples        (renders voice samples)
@@ -63,17 +64,9 @@ class KeyStore:
         key = re.sub(r'[\x00-\x20\x7f]', '', key or '')  # Ctrl+V in a hidden prompt adds control chars
         if not re.fullmatch(r'[\x21-\x7e]{20,300}', key):
             raise Denied('This does not look like a %s API key (%d characters after cleanup)' % (self.service, len(key)))
-        import win32crypt
-        self.root.mkdir(parents=True, exist_ok=True)
-        blob = win32crypt.CryptProtectData(key.encode(), self.label, None, None, None, 1)
-        tmp = self.root / (self.name + '.' + secrets.token_hex(8) + '.bin')
-        try:
-            with tmp.open('xb') as stream:
-                stream.write(blob)
-            os.replace(tmp, self.path)
-        finally:
-            tmp.unlink(missing_ok=True)
-        return {'status': 'SAVED', 'storage': 'WINDOWS_USER_DPAPI'}
+        from . import platforms
+        storage = platforms.protect_data(key, self.label, self.path)
+        return {'status': 'SAVED', 'storage': storage}
 
     def configured(self):
         return self.path.is_file()
@@ -81,11 +74,11 @@ class KeyStore:
     def load(self):
         if not self.path.is_file() or self.path.stat().st_size > 65536:
             raise Denied('%s key is not configured: run set-key' % self.service)
-        import win32crypt
+        from . import platforms
         try:
-            return win32crypt.CryptUnprotectData(self.path.read_bytes(), None, None, None, 1)[1].decode()
+            return platforms.unprotect_data(self.path, self.label)
         except Exception:
-            raise Denied('Cannot unlock the %s key for this Windows user' % self.service) from None
+            raise Denied('Cannot unlock the %s key for this OS user' % self.service) from None
 
 
 def _https(path, body, key):
@@ -268,15 +261,11 @@ class GeminiVoice:
 
 def take_clipboard():
     """Read the copied key and clear the clipboard so it does not linger there."""
-    import win32clipboard
-    win32clipboard.OpenClipboard()
-    try:
-        text = win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT)
-        win32clipboard.EmptyClipboard()
-    except TypeError:
-        raise Denied('Clipboard has no text: copy the key first') from None
-    finally:
-        win32clipboard.CloseClipboard()
+    from . import platforms
+    text = platforms.clipboard_get()
+    if not text:
+        raise Denied('Clipboard has no text: copy the key first')
+    platforms.clipboard_set('')
     return text
 
 

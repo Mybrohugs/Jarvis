@@ -7,12 +7,14 @@ from __future__ import annotations
 import datetime
 import http.client
 import json
+from pathlib import Path
 import shutil
 import subprocess
 import time
+from . import platforms
 
-TAILSCALE = r'C:\Program Files\Tailscale\tailscale.exe'
-START = r'scripts\jarvis_phone_start.ps1'
+TAILSCALE = platforms.tailscale_cli()
+START = platforms.start_script()
 
 
 def _http_ok(port, path, timeout=3):
@@ -37,7 +39,7 @@ class Doctor:
     def __init__(self, router, run=subprocess.run, http_ok=_http_ok, clock=time.time, models=_ollama_models,
                  keys=None):
         self.r, self.run, self.http_ok, self.clock, self.models = router, run, http_ok, clock, models
-        self.keys = keys  # {'Gemini': bool, ...}; None = look at the real DPAPI key files
+        self.keys = keys  # {'Gemini': bool, ...}; None = look at the real key store
 
     def _check(self, name, fn):
         try:
@@ -91,8 +93,10 @@ class Doctor:
         return ('PASS' if online else 'WARN'), 'Tailscale: работает, iPhone %s' % ('в сети' if online else 'не в сети'), None
 
     def disk(self):
-        free = shutil.disk_usage('C:\\').free / 2 ** 30
-        return ('PASS' if free > 20 else 'WARN'), 'свободно на C: %.0f ГБ' % free, None
+        root = 'C:\\' if platforms.IS_WINDOWS else '/'
+        free = shutil.disk_usage(root).free / 2 ** 30
+        label = 'C:' if platforms.IS_WINDOWS else '/'
+        return ('PASS' if free > 20 else 'WARN'), 'свободно на %s %.0f ГБ' % (label, free), None
 
     def push(self):
         n = len(self.r.push.subscriptions()) if hasattr(self.r, 'push') else 0
@@ -149,15 +153,20 @@ class Doctor:
 
     def office_tools(self):
         """Word (for 'сохрани в pdf') and the OCRmyPDF image (for 'распознай pdf')."""
-        import winreg
-        try:
-            winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r'Word.Application\CurVer'))
-            word = True
-        except OSError:
-            word = False
+        if platforms.IS_WINDOWS:
+            import winreg
+            try:
+                winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r'Word.Application\CurVer'))
+                word = True
+            except OSError:
+                word = False
+        elif platforms.IS_MACOS:
+            word = Path('/Applications/Microsoft Word.app').is_dir() or \
+                shutil.which('soffice') is not None
+        else:
+            word = shutil.which('soffice') is not None or shutil.which('libreoffice') is not None
         from .docs_ops import OCR_IMAGE
-        docker = shutil.which('docker') or r'%s\Programs\DockerDesktop\resources\bin\docker.exe' % __import__('os').environ.get(
-            'LOCALAPPDATA', '')
+        docker = str(platforms.docker_cli())
         try:
             ocr = self.run([docker, 'image', 'inspect', OCR_IMAGE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=15).returncode == 0
@@ -167,7 +176,7 @@ class Doctor:
         if not missing:
             return 'PASS', 'документы: Word и распознавание сканов готовы', None
         return 'WARN', 'документы: нет ' + ', '.join(missing), (
-            'docker build -t jarvis-ocrmypdf Documents\\Codex\\JARVIS-addons\\ocrmypdf' if not ocr else None)
+            'docker build -t jarvis-ocrmypdf <путь-к-JARVIS-addons>/ocrmypdf' if not ocr else None)
 
     def web_apps(self):
         """Owner's own web apps on this PC: Open WebUI (chat with local models), Paperless (document archive)."""
