@@ -6,6 +6,7 @@ it JARVIS says so instead of failing silently. Volume and screenshots need no sp
 """
 from __future__ import annotations
 import datetime
+import re
 import subprocess
 from . import platforms
 from .session import Denied
@@ -98,3 +99,56 @@ def type_text(session, text, paste_keys=None):
         raise Denied('macOS заблокировала ввод: разрешите «Универсальный доступ» для терминала '
                      '(Настройки → Конфиденциальность и безопасность → Универсальный доступ)')
     return {'status': 'PASS', 'chars': len(text), 'speech': 'Напечатал: %s.' % text[:80]}
+
+
+def battery(run=subprocess.run):
+    """Battery charge and whether the Mac is charging (pmset, no special rights)."""
+    _need_mac()
+    try:
+        out = run(['pmset', '-g', 'batt'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                  encoding='utf-8', errors='replace', timeout=5, shell=False)
+    except (OSError, subprocess.TimeoutExpired):
+        out = None
+    m = re.search(r'(\d+)%', out.stdout if out is not None and not out.returncode else '')
+    if not m:
+        raise Denied('Не удалось узнать заряд батареи')
+    pct = int(m.group(1))
+    charging = 'AC Power' in out.stdout
+    return {'status': 'PASS', 'percent': pct, 'charging': charging,
+            'speech': 'Заряд %d%%, %s.' % (pct, 'заряжается' if charging else 'работаю от батареи')}
+
+
+def wifi(session, on, run=subprocess.run):
+    """Wi-Fi on/off via networksetup (no admin needed on the owner's own Mac)."""
+    _need_mac()
+    try:
+        ports = run(['networksetup', '-listallhardwareports'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    encoding='utf-8', errors='replace', timeout=8, shell=False)
+    except (OSError, subprocess.TimeoutExpired):
+        ports = None
+    m = re.search(r'Hardware Port: Wi-Fi\s*\nDevice:\s*(\w+)', ports.stdout if ports is not None else '')
+    if not m:
+        raise Denied('Не нашёл Wi-Fi модуль на этом Маке')
+    session.confirm({'task': 'mac-wifi', 'on': bool(on), 'device': m.group(1)})
+    try:
+        out = run(['networksetup', '-setairportpower', m.group(1), 'on' if on else 'off'],
+                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=8, shell=False)
+    except (OSError, subprocess.TimeoutExpired):
+        out = None
+    if out is None or out.returncode:
+        raise Denied('macOS не дала переключить Wi-Fi')
+    return {'status': 'PASS', 'on': bool(on),
+            'speech': 'Wi-Fi включён.' if on else 'Wi-Fi выключен. Помните: без сети я не найду ответы в интернете.'}
+
+
+def dark_mode(session, on):
+    """System dark/light appearance via System Events (automation permission asked once)."""
+    _need_mac()
+    session.confirm({'task': 'mac-dark', 'on': bool(on)})
+    out = _osascript('tell application "System Events" to tell appearance preferences to set dark mode to %s'
+                     % ('true' if on else 'false'))
+    if out is None or out.returncode:
+        raise Denied('macOS заблокировала смену темы: разрешите «Автоматизацию» для терминала '
+                     '(Настройки → Конфиденциальность и безопасность → Автоматизация)')
+    return {'status': 'PASS', 'dark': bool(on),
+            'speech': 'Включил тёмную тему.' if on else 'Включил светлую тему.'}

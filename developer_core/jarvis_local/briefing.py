@@ -111,6 +111,16 @@ class Briefing:
                 parts.append('В новостях: %s.' % '; '.join(titles))
         except Exception:
             pass  # no search running: the briefing still has the date, weather and reminders
+        try:
+            from . import platforms
+            if platforms.IS_MACOS:
+                from .mac_apps import calendar_events
+                events = calendar_events(0)
+                if events:
+                    parts.append('В календаре сегодня: %s.' % '; '.join(
+                        '%02d:%02d %s' % (e['hh'], e['mm'], e['title']) for e in events[:4]))
+        except Exception:
+            pass  # Calendar.app closed to us: the briefing just skips it
         hobbies = [f['text'] for f in profile.get('facts', []) if f['kind'] == 'hobby']
         if hobbies and now.weekday() >= 5:  # weekends: a nod to what the user loves
             parts.append('Выходной — отличный повод для: %s.' % hobbies[now.toordinal() % len(hobbies)])
