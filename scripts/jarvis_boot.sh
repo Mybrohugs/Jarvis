@@ -91,9 +91,17 @@ while true; do
             log 'phone side keeps failing: gave up for 10 min'
         fi
     fi
-    # SearXNG for web answers (Docker, 127.0.0.1:8888)
-    if command -v docker >/dev/null 2>&1 && ! port_open 8888; then
-        docker start jarvis-searxng >>"$LOG" 2>&1 || true
+    # SearXNG for web answers (127.0.0.1:8888): the local venv install, or Docker if present
+    if ! port_open 8888; then
+        SX="$HOME/jarvis-addons/.venv-searxng/bin/python"
+        if [ -x "$SX" ]; then
+            (cd "$HOME/jarvis-addons" && SEARXNG_SETTINGS_PATH="$HOME/jarvis-addons/settings-jarvis.yml" \
+                PYTHONPATH="$HOME/jarvis-addons/searxng" PYTHONIOENCODING=utf-8 \
+                nohup "$SX" -m searx.webapp >>"$LOGDIR/searxng.log" 2>&1 &)
+            log 'searxng (venv) started'
+        elif command -v docker >/dev/null 2>&1; then
+            docker start jarvis-searxng >>"$LOG" 2>&1 || true
+        fi
     fi
     [ "$ONCE" -eq 1 ] && break
     sleep 30
