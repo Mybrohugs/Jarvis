@@ -25,6 +25,10 @@ ALLOWED = ('media-volume', 'media-mute', 'media-scene',
            'excel-summary', 'excel-column', 'excel-find', 'excel-open',  # read tables, open one; edits at the PC
            'doc-read', 'doc-find', 'doc-open',  # documents: read and open; edits, PDFs and retelling at the PC
            'app-open', 'file-open', 'desktop-show', 'windows-list',  # allowlisted apps, folders, sites
+           'briefing', 'briefing-city',  # morning summary; city is the owner's own setting
+           'mac-volume', 'mac-mute', 'mac-screenshot', 'mac-type',  # this Mac: sound, screen, typing
+           'music-play',  # SearXNG -> a YouTube link opened in the browser
+           'list-add', 'list-show', 'list-remove', 'list-clear',  # named lists: text only, never executed
            'chat-reply')  # greetings: a fixed reply
 PROFILE_KINDS = ('name', 'hobby', 'like', 'dislike', 'fact')
 
@@ -42,6 +46,43 @@ def validate(auto):
     if not isinstance(auto, dict) or auto.get('task') not in ALLOWED or not isinstance(auto.get('args'), dict):
         raise Denied('Not an allowlisted phone command')
     task, args = auto['task'], auto['args']
+    if task in ('briefing', 'mac-screenshot'):
+        if args:
+            raise Denied('No arguments expected')
+        return task, {}
+    if task == 'briefing-city':
+        if set(args) != {'city'} or not isinstance(args['city'], str) or not 2 <= len(args['city']) <= 60:
+            raise Denied('Bad city')
+        return task, {'city': args['city']}
+    if task == 'mac-volume':
+        if not args:
+            return task, {}
+        if set(args) == {'level'} and type(args['level']) is int and 0 <= args['level'] <= 100:
+            return task, {'level': args['level']}
+        if set(args) == {'delta'} and type(args['delta']) is int and 1 <= abs(args['delta']) <= 50:
+            return task, {'delta': args['delta']}
+        raise Denied('Bad mac volume')
+    if task == 'mac-mute':
+        if set(args) != {'on'} or type(args['on']) is not bool:
+            raise Denied('Bad mute arguments')
+        return task, {'on': args['on']}
+    if task == 'mac-type':
+        if set(args) != {'text'} or not isinstance(args['text'], str) or not 1 <= len(args['text']) <= 2000:
+            raise Denied('Bad type text')
+        return task, {'text': args['text']}
+    if task == 'music-play':
+        if set(args) != {'query'} or not isinstance(args['query'], str) or not 2 <= len(args['query']) <= 200:
+            raise Denied('Bad music query')
+        return task, {'query': args['query']}
+    if task in ('list-add', 'list-remove'):
+        if set(args) != {'name', 'item'} or not isinstance(args['name'], str) or not isinstance(args['item'], str) \
+                or not 1 <= len(args['name']) <= 40 or not 1 <= len(args['item']) <= 200:
+            raise Denied('Bad list command')
+        return task, {'name': args['name'], 'item': args['item']}
+    if task in ('list-show', 'list-clear'):
+        if set(args) - {'name'} or not isinstance(args.get('name', ''), str) or len(args.get('name', '')) > 40:
+            raise Denied('Bad list name')
+        return task, {'name': args.get('name', '')}
     if task == 'chat-reply':
         if set(args) != {'kind'} or args['kind'] not in ('greet', 'how', 'thanks', 'bye'):
             raise Denied('Bad chat reply')
@@ -194,7 +235,8 @@ def validate(auto):
 def speech_for(task, result):
     after = result.get('after') or {}
     if task == 'media-scene' or task.startswith(('pc-', 'profile-', 'reminder-', 'music', 'home-', 'screen-', 'web-', 'chat-',
-                                                  'app-', 'file-open', 'desktop-', 'windows-list')):
+                                                  'app-', 'file-open', 'desktop-', 'windows-list', 'mac-', 'list-',
+                                                  'briefing')):
         return result.get('speech') or 'Готово.'
     if result.get('status') != 'PASS':
         return 'Команда отправлена, но телевизор не подтвердил результат.'

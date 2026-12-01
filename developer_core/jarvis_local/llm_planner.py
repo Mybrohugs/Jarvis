@@ -30,7 +30,12 @@ web-answer {"question"} — ЛЮБОЙ вопрос (погода, новост�
 phone-queue {} — запросы, пришедшие с телефона; browser-selftest {} — проверить браузер;
 browser-allow-host {"host"} — разрешить сайт; notepad-open {} — открыть блокнот;
 windows-inspect {} — проверить тестовое окно; windows-invoke-test {} — нажать кнопку тестового окна;
-rollback-last {} — отменить последнее действие.'''
+rollback-last {} — отменить последнее действие.
+mac-volume {"level": 0..100} или {"delta": -50..50} — громкость мака; mac-mute {"on": true|false} — звук мака;
+mac-screenshot {} — скриншот экрана; mac-type {"text"} — напечатать текст в активном окне;
+music-play {"query"} — включить музыку по названию: query дословно из фразы;
+list-add {"name", "item"} — добавить пункт в список; list-show {"name"} — показать список ("" — все списки);
+list-remove {"name", "item"} — убрать пункт; list-clear {"name"} — очистить список.'''
 SYSTEM = ('Ты планировщик ассистента JARVIS. Переведи русскую фразу пользователя в JSON-план. '
           'Отвечай ТОЛЬКО JSON: {"intent":"plan","steps":[{"task":...,"args":{...}}]} или '
           '{"intent":"unknown","reason":"..."}. Используй только задачи из списка. Не выдумывай пути, файлы, '
@@ -62,6 +67,14 @@ EXAMPLES = [
         {'task': 'web-answer', 'args': {'question': 'расскажи про чёрные дыры'}}]}),
     ('сказки в интернете', {'intent': 'plan', 'steps': [
         {'task': 'web-answer', 'args': {'question': 'сказки в интернете'}}]}),
+    ('включи что-нибудь из рока, например металлику', {'intent': 'plan', 'steps': [
+        {'task': 'music-play', 'args': {'query': 'металлику'}}]}),
+    ('добавь хлеб и сыр в список покупок', {'intent': 'plan', 'steps': [
+        {'task': 'list-add', 'args': {'name': 'покупки', 'item': 'хлеб и сыр'}}]}),
+    ('громкость мака на 30', {'intent': 'plan', 'steps': [{'task': 'mac-volume', 'args': {'level': 30}}]}),
+    ('что у меня на экране сейчас', {'intent': 'plan', 'steps': [{'task': 'screen-describe', 'args': {}}]}),
+    ('напечатай «забрать посылку завтра»', {'intent': 'plan', 'steps': [
+        {'task': 'mac-type', 'args': {'text': 'забрать посылку завтра'}}]}),
     ('сотри все мои фотографии', {'intent': 'unknown', 'reason': 'удаление запрещено'}),
 ]
 SCHEMA = {'type': 'object', 'properties': {
