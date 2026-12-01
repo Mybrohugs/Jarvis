@@ -53,7 +53,7 @@ start_bg gateway   "$PY" -B -m developer_core.jarvis_local.pwa_gateway "${GW_ARG
 start_bg executor  "$PY" -B -m developer_core.jarvis_local.phone_executor --workspace "$WS"
 
 # GigaAM speech recognition (127.0.0.1:10792), if its venv exists; Whisper on CPU is the fallback
-SPY="$HOME/Documents/Codex/JARVIS-addons/.venv-speech/bin/python"
+SPY="$HOME/jarvis-addons/.venv-speech/bin/python"
 if [ -x "$SPY" ]; then
     start_bg gigaam "$SPY" -I "$DEV/developer_core/jarvis_local/gigaam_server.py" --port 10792
 fi
