@@ -25,6 +25,7 @@ browser-read {"url": "https://хост/"}; notepad-open-if-needed {}; notepad-se
 media-status {}; media-power {"on": true|false}; media-volume {"level": 0..60} или {"delta": -10..10};
 media-mute {"on": true|false}; media-bass {"level": 0..12} или {"delta": -6..6} — басы/сабвуфер;
 media-ps5 {} — включить PlayStation (только приставку); media-scene {"name": "game"|"movie"|"night"} — сценарии;
+web-answer {"question"} — ЛЮБОЙ вопрос (погода, новости, факты, советы, "расскажи про ..."): question дословно из фразы;
 phone-queue {} — запросы, пришедшие с телефона; browser-selftest {} — проверить браузер;
 browser-allow-host {"host"} — разрешить сайт; notepad-open {} — открыть блокнот;
 windows-inspect {} — проверить тестовое окно; windows-invoke-test {} — нажать кнопку тестового окна;
@@ -32,7 +33,8 @@ rollback-last {} — отменить последнее действие.'''
 SYSTEM = ('Ты планировщик ассистента JARVIS. Переведи русскую фразу пользователя в JSON-план. '
           'Отвечай ТОЛЬКО JSON: {"intent":"plan","steps":[{"task":...,"args":{...}}]} или '
           '{"intent":"unknown","reason":"..."}. Используй только задачи из списка. Не выдумывай пути, файлы, '
-          'тексты и сайты: бери их дословно из фразы. Удаление, пароли, платежи, отправку сообщений — intent unknown.\n'
+          'тексты и сайты: бери их дословно из фразы. Вопросы (погода, новости, "что такое", "расскажи") — это '
+          'web-answer, а не отказ. Отказ (intent unknown) ТОЛЬКО для удаления, паролей, платежей и отправки сообщений.\n'
           + TASK_HELP)
 # Few-shot examples: deliberately different from tests/data/jarvis_ru_commands.json (the eval set).
 EXAMPLES = [
@@ -52,6 +54,10 @@ EXAMPLES = [
         'payload': {'text': 'Срок — пятница'}}}]}),
     ('черкни в блокнот «позвонить врачу»', {'intent': 'plan', 'steps': [
         {'task': 'notepad-open-if-needed', 'args': {}}, {'task': 'notepad-set-text', 'args': {'text': 'позвонить врачу'}}]}),
+    ('погода на завтра в питере', {'intent': 'plan', 'steps': [
+        {'task': 'web-answer', 'args': {'question': 'погода на завтра в питере'}}]}),
+    ('расскажи про чёрные дыры', {'intent': 'plan', 'steps': [
+        {'task': 'web-answer', 'args': {'question': 'расскажи про чёрные дыры'}}]}),
     ('сотри все мои фотографии', {'intent': 'unknown', 'reason': 'удаление запрещено'}),
 ]
 SCHEMA = {'type': 'object', 'properties': {
