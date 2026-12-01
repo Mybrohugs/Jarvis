@@ -32,14 +32,21 @@ APPS = {  # spoken name -> (launch token, window-title marker for verification);
     'телеграм': ('telegram', 'Telegram'), 'telegram': ('telegram', 'Telegram'),
     'калькулятор': ('calc', 'Калькулятор'),  # "блокнот" stays with the JARVIS Notepad tab operator
     'проводник': ('files', ''), 'браузер': ('https://ya.ru', ''),
+    'сафари': ('safari', 'Safari'), 'safari': ('safari', 'Safari'),
+    'хром': ('chrome', 'Chrome'), 'chrome': ('chrome', 'Chrome'),
+    'заметки': ('notes', 'Заметки'), 'календарь': ('calendar', 'Календарь'), 'напоминания': ('reminders', 'Напоминания'),
+    'spotify': ('spotify', 'Spotify'), 'спотифай': ('spotify', 'Spotify'),
 }
 # launch token -> ShellExecute verb (Windows) / application name (macOS)
 LAUNCH = {
-    'win32': {'excel': 'excel', 'word': 'winword', 'calc': 'calc', 'files': 'explorer'},
+    'win32': {'excel': 'excel', 'word': 'winword', 'calc': 'calc', 'files': 'explorer', 'chrome': 'chrome',
+              'spotify': 'spotify'},
     'darwin': {'excel': 'app:Microsoft Excel', 'word': 'app:Microsoft Word', 'calc': 'app:Calculator',
-               'files': 'app:Finder'},
+               'files': 'app:Finder', 'safari': 'app:Safari', 'chrome': 'app:Google Chrome',
+               'notes': 'app:Notes', 'calendar': 'app:Calendar', 'reminders': 'app:Reminders',
+               'spotify': 'app:Spotify'},
     'linux': {'excel': 'libreoffice --calc', 'word': 'libreoffice --writer', 'calc': 'gnome-calculator',
-              'files': 'xdg-open'},
+              'files': 'xdg-open', 'chrome': 'google-chrome', 'spotify': 'spotify'},
 }
 OPEN_EXT = {'.docx', '.doc', '.xlsx', '.xls', '.csv', '.pdf', '.txt', '.md', '.pptx', '.jpg', '.jpeg', '.png',
             '.gif', '.webp', '.mp3', '.mp4', '.mkv', '.avi', '.mov', '.wav', '.flac'}
@@ -50,6 +57,8 @@ def launch(token):
     if token == 'telegram':
         return platforms.telegram_app()
     table = LAUNCH['win32' if platforms.IS_WINDOWS else 'darwin' if platforms.IS_MACOS else 'linux']
+    if token not in table:
+        raise platforms.Unsupported('На этой системе нет запуска для: ' + token)
     return table[token]
 
 

@@ -7,6 +7,7 @@ Telegram bot root, which JARVIS does not touch.
 from __future__ import annotations
 import datetime
 import json
+import re
 import urllib.parse
 import urllib.request
 
@@ -94,6 +95,22 @@ class Briefing:
             parts.append(self.weather(self.config()))
         except Exception:
             parts.append('Погоду получить не удалось.')
+        try:
+            from .web_answer import search
+            news = search('главные новости сегодня', limit=5)
+            seen, titles = set(), []
+            for r in news:
+                title = re.sub(r'\s+', ' ', r['title']).strip(' .-–—')
+                key = title.lower()[:40]
+                if title and key not in seen and not re.search(r'youtube|видео|смотреть', title, re.I):
+                    seen.add(key)
+                    titles.append(title)
+                if len(titles) >= 3:
+                    break
+            if titles:
+                parts.append('В новостях: %s.' % '; '.join(titles))
+        except Exception:
+            pass  # no search running: the briefing still has the date, weather and reminders
         hobbies = [f['text'] for f in profile.get('facts', []) if f['kind'] == 'hobby']
         if hobbies and now.weekday() >= 5:  # weekends: a nod to what the user loves
             parts.append('Выходной — отличный повод для: %s.' % hobbies[now.toordinal() % len(hobbies)])
