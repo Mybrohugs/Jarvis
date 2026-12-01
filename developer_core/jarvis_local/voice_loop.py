@@ -8,6 +8,7 @@ Protocol (feature 11): scenes are announced before they run and reported after.
 """
 from __future__ import annotations
 import argparse
+from pathlib import Path
 import numpy as np
 from .llm_planner import understand_smart
 from .phone_executor import ALLOWED as PHONE_ALLOWED, speech_for, validate
@@ -18,7 +19,8 @@ from .session import Denied, TrustedLocalSession
 RATE = 16000
 FRAME = 1280  # 80 ms, what openWakeWord expects
 READ_TASKS = ('status', 'doctor', 'briefing', 'media-status', 'audit', 'phone-queue', 'profile-show')
-WAKE_THRESHOLD = 0.4  # quiet laptop mics peak ~0.45; lower = more sensitive, still few false fires
+WAKE_THRESHOLD = 0.15  # owner's voice peaks 0.19-0.42, room noise stays <= 0.07; lower = more sensitive
+BARGE_THRESHOLD = 0.45  # interrupting JARVIS mid-reply needs a loud clear wake: his own voice must not trip it
 
 
 def say(text, speak=fetch_speech, play=None):
@@ -147,11 +149,40 @@ class SoundDevicePlayer:
         sd.stop()
 
 
+class AfplayPlayer:
+    """macOS: afplay runs in its own process — a Python callback stream crackles while the mic is read."""
+
+    def __init__(self):
+        self.proc, self.tmp = None, None
+
+    def play(self, data):
+        import subprocess
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as f:
+            f.write(data)
+            self.tmp = f.name
+        self.proc = subprocess.Popen(['afplay', self.tmp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def active(self):
+        if self.proc is not None and self.proc.poll() is not None:
+            self._cleanup()
+        return self.proc is not None
+
+    def stop(self):
+        if self.proc is not None:
+            self.proc.terminate()
+            self._cleanup()
+
+    def _cleanup(self):
+        self.proc = None
+        Path(self.tmp).unlink(missing_ok=True)
+
+
 class BargeInSpeaker:
     """Speaks while still listening: "Эй, Джарвис" during a reply stops it and starts a new command.
     Only the wake word interrupts (a plain "стоп" is too easily confused with JARVIS's own echo)."""
 
-    def __init__(self, read, wake, fetch=fetch_speech, player=None, threshold=WAKE_THRESHOLD):
+    def __init__(self, read, wake, fetch=fetch_speech, player=None, threshold=BARGE_THRESHOLD):
         self.read, self.wake, self.fetch = read, wake, fetch
         self.player = player or SoundDevicePlayer()
         self.threshold, self.interrupted = threshold, False
@@ -196,7 +227,8 @@ def main():
     stream = sd.InputStream(samplerate=RATE, channels=1, dtype='int16', blocksize=FRAME)
     stream.start()
     read = lambda: stream.read(FRAME)[0][:, 0].copy()  # noqa: E731
-    speaker = BargeInSpeaker(read, wake)
+    from . import platforms
+    speaker = BargeInSpeaker(read, wake, player=AfplayPlayer() if platforms.IS_MACOS else None)
     assistant = VoiceAssistant(a.workspace, speak=speaker)
     held = None
     if a.dictation_key:
