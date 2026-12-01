@@ -467,6 +467,36 @@ def briefing_plan(text):
 MAC_WORDS = r'(?:на\s+)?(?:мак\w*|макбук\w*|компьютер\w*|ноутбук\w*|систем\w+)'
 
 
+def calendar_plan(text):
+    """"что в календаре", "какие планы на завтра", "что у меня завтра" -> events from Calendar.app."""
+    from . import platforms
+    if not platforms.IS_MACOS:
+        return []
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'(?:что|покажи)(?:\s+у меня)?(?:\s+сегодня)?\s+(?:в\s+календаре|по\s+календарю)|'
+                    r'какие\s+планы\s+на\s+сегодня|что\s+запланировано\s+на\s+сегодня', low):
+        return [_step('cal-events', day='today')]
+    if re.fullmatch(r'что\s+у\s+меня\s+завтра|какие\s+планы\s+на\s+завтра|что\s+запланировано\s+на\s+завтра|'
+                    r'(?:что|покажи)(?:\s+у меня)?\s+(?:в\s+календаре|по\s+календарю)\s+(?:на\s+)?завтра', low):
+        return [_step('cal-events', day='tomorrow')]
+    return []
+
+
+def notes_plan(text):
+    """"запиши в заметки …" / "создай заметку …" -> a note in Notes.app (syncs to the iPhone).
+    Runs before the lists rules: «запиши … в заметки» is a note, not a list named «заметки»."""
+    from . import platforms
+    if not platforms.IS_MACOS:
+        return []
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    m = re.fullmatch(r'(?:запиши|добавь|сохрани)\s+в\s+заметки\s+(.{1,2000})', raw, re.I) or \
+        re.fullmatch(r'(?:создай|сделай)\s+заметку\s+(.{1,2000})', raw, re.I) or \
+        re.fullmatch(r'новая\s+заметка[:\s]+(.{1,2000})', raw, re.I)
+    if m:
+        return [_step('note-create', text=m.group(1).strip(' «»"'))]
+    return []
+
+
 def mac_plan(text):
     """macOS-only phrases: system volume/mute, screenshot, screen description, typing."""
     from . import platforms
@@ -474,6 +504,18 @@ def mac_plan(text):
         return []
     raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
     low = raw.lower()
+    if re.fullmatch(r'(?:сколько|какой)(?:\s+у меня)?\s+заряд\w*(?:\s+батареи)?|заряд\s+батареи|'
+                    r'сколько\s+осталось\s+заряда', low):
+        return [_step('mac-battery')]
+    m = re.fullmatch(r'(включи|выключи)\s+(?:вай[-\s]?фай|wifi|wi-fi)', low)
+    if m:
+        return [_step('mac-wifi', on=m.group(1) == 'включи')]
+    if re.fullmatch(r'(?:включи|сделай|поставь)\s+т[её]мную\s+тему|т[её]мная\s+тема', low):
+        return [_step('mac-dark', on=True)]
+    if re.fullmatch(r'(?:включи|сделай|поставь)\s+светлую\s+тему|светлая\s+тема', low):
+        return [_step('mac-dark', on=False)]
+    if re.fullmatch(r'рабочий\s+режим|режим\s+работы', low):
+        return [_step('app-open', target='заметки'), _step('app-open', target='календарь')]
     if re.fullmatch(r'(?:сделай\s+)?(?:скриншот|снимок\s+экрана)\s+%s|сними\s+экран\s+мак\w*' % MAC_WORDS, low):
         return [_step('mac-screenshot')]
     if re.fullmatch(r'что\s+(?:у меня\s+)?(?:сейчас\s+)?на\s+экране|опиши\s+(?:мой\s+)?экран|'
@@ -495,6 +537,33 @@ def mac_plan(text):
     if m:
         n = int(m.group(2) or 10)
         return [_step('mac-volume', delta=n if 'громче' in m.group(1) else -n)]
+    return []
+
+
+TRANSLATE_LANGS = {'английский': 'en', 'русский': 'ru'}
+
+
+def translate_plan(text):
+    """"переведи на английский …" / "как будет … по-английски" -> the local model translates.
+    Runs after the DANGEROUS guard: «переведи деньги» stays a refusal, not a translation."""
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    m = re.fullmatch(r'переведи\s+(?:на\s+)?(английский|русский)(?:\s+язык)?[:\s]+(.{1,500})', raw, re.I)
+    if not m:
+        m = re.fullmatch(r'как\s+(?:будет|сказать)\s+(.{1,500}?)\s+по-(английски|русски)', raw, re.I)
+        if m:
+            lang = 'en' if m.group(2).lower().startswith('англ') else 'ru'
+            return [_step('translate', text=m.group(1).strip(' «»"'), lang=lang)]
+        return []
+    lang = 'en' if m.group(1).lower().startswith('англ') else 'ru'
+    return [_step('translate', text=m.group(2).strip(' «»"'), lang=lang)]
+
+
+def repeat_plan(text):
+    """"повтори" / "ещё раз" / "что ты сказал" -> speak the last answer again."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'повтори(?:-ка)?|ещ[её]\s+раз|еще\s+раз|скажи\s+(?:ещ[её]|еще)\s+раз|'
+                    r'что\s+ты\s+(?:сказал|ответил)(?:\s+только\s+что)?|повтори\s+последнее', low):
+        return [_step('repeat-last')]
     return []
 
 
@@ -672,7 +741,8 @@ def understand(text):
     rest = re.sub(r'^\s*(?:%s)[\s,!.]+(?:(?:джарвис|jarvis)[\s,!.]+)?' % GREET, '', text, flags=re.I)
     if rest != text and rest.strip():
         text = rest
-    steps = reminder_plan(text) or briefing_plan(text) or lists_plan(text) or mac_plan(text) or \
+    steps = reminder_plan(text) or briefing_plan(text) or calendar_plan(text) or notes_plan(text) or \
+        lists_plan(text) or mac_plan(text) or \
         music_plan(text) or home_plan(text) or web_plan(text) or browser_plan(text) or \
         docs_merge_plan(text) or apps_plan(text)
     if steps:
@@ -684,7 +754,7 @@ def understand(text):
                 'reason': 'Удаление, форматирование, выключение, пароли и платежи JARVIS не выполняет.'}
     if UNSUPPORTED.search(unquoted):
         return {'intent': 'refused', 'steps': [], 'reason': 'Отправка сообщений и публикация пока не подключены.'}
-    steps = music_web_plan(text)  # after the guards: "запусти format c:" must never become a search query
+    steps = music_web_plan(text) or translate_plan(text) or repeat_plan(text)  # after the guards
     if steps:
         return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
     steps = profile_plan(text)
@@ -784,6 +854,10 @@ NAMES = {'status': 'показать статус', 'audit': 'показать �
          'music-play': 'включить музыку по названию (YouTube)',
          'list-add': 'добавить в список', 'list-show': 'показать список',
          'list-remove': 'убрать из списка', 'list-clear': 'очистить список',
+         'cal-events': 'показать события календаря', 'note-create': 'создать заметку',
+         'mac-battery': 'заряд батареи', 'mac-wifi': 'включить/выключить Wi-Fi',
+         'mac-dark': 'тёмная/светлая тема', 'translate': 'перевести фразу',
+         'repeat-last': 'повторить последний ответ',
          'web-search': 'найти ссылки в интернете', 'web-open': 'открыть сайт в браузере',
          'web-open-result': 'открыть ссылку из найденного', 'web-site-search': 'искать на сайте в браузере',
          'web-download': 'скачать файл в Загрузки (с отменой)', 'web-save': 'сохранить ответ в Документы (с отменой)'}
