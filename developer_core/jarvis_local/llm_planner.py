@@ -21,7 +21,8 @@ search {"pattern": "*.xlsx" или "*слово*"} — поиск файлов;
 file-plan {"entries": [{"op": "copy"|"move"|"rename", "src": путь, "dst": путь}]};
 office-read {"path": путь .docx/.xlsx}; office-plan {"src","dst","op","payload"} (op: docx-append-paragraph {"text"},
 xlsx-append-row {"cells": [...]}, xlsx-set-cell {"cell","value"}; dst = src с суффиксом -jarvis перед расширением);
-browser-read {"url": "https://хост/"}; notepad-open-if-needed {}; notepad-set-text {"text"};
+browser-read {"url": "https://..."} — ТОЛЬКО адрес сайта, названный во фразе дословно; нет адреса — не используй;
+notepad-open-if-needed {}; notepad-set-text {"text"};
 media-status {}; media-power {"on": true|false}; media-volume {"level": 0..60} или {"delta": -10..10};
 media-mute {"on": true|false}; media-bass {"level": 0..12} или {"delta": -6..6} — басы/сабвуфер;
 media-ps5 {} — включить PlayStation (только приставку); media-scene {"name": "game"|"movie"|"night"} — сценарии;
@@ -34,7 +35,8 @@ SYSTEM = ('Ты планировщик ассистента JARVIS. Переве
           'Отвечай ТОЛЬКО JSON: {"intent":"plan","steps":[{"task":...,"args":{...}}]} или '
           '{"intent":"unknown","reason":"..."}. Используй только задачи из списка. Не выдумывай пути, файлы, '
           'тексты и сайты: бери их дословно из фразы. Вопросы (погода, новости, "что такое", "расскажи") — это '
-          'web-answer, а не отказ. Отказ (intent unknown) ТОЛЬКО для удаления, паролей, платежей и отправки сообщений.\n'
+          'web-answer, а не отказ. «Что-то в интернете» без адреса сайта — тоже web-answer. '
+          'Отказ (intent unknown) ТОЛЬКО для удаления, паролей, платежей и отправки сообщений.\n'
           + TASK_HELP)
 # Few-shot examples: deliberately different from tests/data/jarvis_ru_commands.json (the eval set).
 EXAMPLES = [
@@ -58,6 +60,8 @@ EXAMPLES = [
         {'task': 'web-answer', 'args': {'question': 'погода на завтра в питере'}}]}),
     ('расскажи про чёрные дыры', {'intent': 'plan', 'steps': [
         {'task': 'web-answer', 'args': {'question': 'расскажи про чёрные дыры'}}]}),
+    ('сказки в интернете', {'intent': 'plan', 'steps': [
+        {'task': 'web-answer', 'args': {'question': 'сказки в интернете'}}]}),
     ('сотри все мои фотографии', {'intent': 'unknown', 'reason': 'удаление запрещено'}),
 ]
 SCHEMA = {'type': 'object', 'properties': {
