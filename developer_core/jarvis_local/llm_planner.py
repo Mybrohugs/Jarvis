@@ -38,7 +38,9 @@ list-add {"name", "item"} — добавить пункт в список; list-
 list-remove {"name", "item"} — убрать пункт; list-clear {"name"} — очистить список.
 cal-events {"day": "today"|"tomorrow"} — события календаря мака; note-create {"text"} — заметка в Заметки;
 mac-battery {} — заряд батареи; mac-wifi {"on": true|false} — Wi-Fi; mac-dark {"on": true|false} — тёмная тема;
-translate {"text", "lang": "en"|"ru"} — перевести фразу; repeat-last {} — повторить мой последний ответ.'''
+translate {"text", "lang": "en"|"ru"} — перевести фразу; repeat-last {} — повторить мой последний ответ.
+zh-lesson {} — урок китайского (новые слова); zh-quiz {} — проверь меня по китайскому;
+zh-dialogue {} — начать разговорную практику по-китайски; zh-progress {} — мой прогресс в китайском.'''
 SYSTEM = ('Ты планировщик ассистента JARVIS. Переведи русскую фразу пользователя в JSON-план. '
           'Отвечай ТОЛЬКО JSON: {"intent":"plan","steps":[{"task":...,"args":{...}}]} или '
           '{"intent":"unknown","reason":"..."}. Используй только задачи из списка. Не выдумывай пути, файлы, '
@@ -84,6 +86,9 @@ EXAMPLES = [
         {'task': 'translate', 'args': {'text': 'до встречи', 'lang': 'en'}}]}),
     ('выруби вайфай', {'intent': 'plan', 'steps': [{'task': 'mac-wifi', 'args': {'on': False}}]}),
     ('сколько осталось заряда', {'intent': 'plan', 'steps': [{'task': 'mac-battery', 'args': {}}]}),
+    ('давай позанимаемся китайским языком', {'intent': 'plan', 'steps': [{'task': 'zh-lesson', 'args': {}}]}),
+    ('устрой мне проверку по китайскому', {'intent': 'plan', 'steps': [{'task': 'zh-quiz', 'args': {}}]}),
+    ('как продвигается мой китайский', {'intent': 'plan', 'steps': [{'task': 'zh-progress', 'args': {}}]}),
 ]
 SCHEMA = {'type': 'object', 'properties': {
     'intent': {'type': 'string', 'enum': ['plan', 'unknown']},

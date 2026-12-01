@@ -20,22 +20,49 @@ from .session import Denied, TrustedLocalSession
 RATE = 16000
 FRAME = 1280  # 80 ms, what openWakeWord expects
 READ_TASKS = ('status', 'doctor', 'briefing', 'media-status', 'audit', 'phone-queue', 'profile-show',
-              'cal-events', 'translate', 'repeat-last', 'mac-battery')
+              'cal-events', 'translate', 'repeat-last', 'mac-battery',
+              'zh-lesson', 'zh-quiz', 'zh-answer', 'zh-dialogue', 'zh-progress')
 WAKE_THRESHOLD = 0.15  # owner's voice peaks 0.19-0.42, room noise stays <= 0.07; lower = more sensitive
 BARGE_THRESHOLD = 0.45  # interrupting JARVIS mid-reply needs a loud clear wake: his own voice must not trip it
 
 
-def say(text, speak=fetch_speech, play=None):
+def speech_chunks(text, fetch=None):
+    """Answer text -> WAV chunks. [[zh:你好]] segments get the macOS Chinese voice, the rest JARVIS's."""
+    if fetch is None:
+        fetch = fetch_speech
+    from .chinese_tutor import ZH_SEG
+    if not ZH_SEG.search(text):
+        return [fetch(text)]
+    chunks, pos = [], 0
+    for m in ZH_SEG.finditer(text):
+        ru = text[pos:m.start()].strip(' .,—')
+        if ru:
+            chunks.append(fetch(ru))
+        try:
+            from .chinese_tutor import zh_audio
+            chunks.append(zh_audio(m.group(1)))
+        except Exception:
+            pass  # no Chinese voice available: the printed text still shows the hanzi
+        pos = m.end()
+    tail = text[pos:].strip(' .,—')
+    if tail:
+        chunks.append(fetch(tail))
+    return chunks
+
+
+def say(text, speak=None, play=None):
     """Speak with the user's JARVIS voice; fall back to silence (text is printed anyway)."""
-    print('JARVIS:', text, flush=True)
+    from .chinese_tutor import display
+    print('JARVIS:', display(text), flush=True)
     try:
-        data = speak(text)
+        chunks = speech_chunks(text, speak)
     except Exception:
         return False
     if play is None:
         from . import platforms
         play = platforms.play_wav
-    play(data)
+    for data in chunks:
+        play(data)
     return True
 
 
@@ -58,6 +85,23 @@ class VoiceAssistant:
         text = (text or '').strip()
         if len(text) < 2:
             return None
+        from .chinese_tutor import route as zh_route
+        zh = zh_route(self.router.ws.state, text)  # an active quiz/dialogue claims the next phrase
+        if zh:
+            try:
+                result = self.router.dispatch(zh[0], **zh[1])
+                answer = result.get('speech', 'Готово.')
+            except Denied as exc:
+                answer = 'Не получилось: %s.' % str(exc)[:80]
+            self.router.ws.journal.record('voice-command', 'PASS', tasks=[zh[0]], chars=len(text),
+                                          source='zh-mode', rollback=[])
+            try:
+                (self.router.ws.state / 'last_speech.json').write_text(
+                    json.dumps({'speech': answer}, ensure_ascii=False), encoding='utf-8')
+            except OSError:
+                pass
+            self.speak(answer)
+            return answer
         plan = self.planner(text)
         if plan['intent'] != 'plan':
             answer = 'Это я не выполняю.' if plan['intent'] == 'refused' else 'Не понял, повторите, пожалуйста.'
@@ -119,7 +163,7 @@ class VoiceAssistant:
             done = [NAMES.get(e.get('task', ''), e.get('task', '')) for e in result.get('entries', [])
                     if e.get('status') == 'PASS' and e.get('task') != 'voice-command'][-6:]
             return 'Последние действия: %s.' % '; '.join(done) if done else 'Журнал пока пуст.'
-        if task in ('cal-events', 'translate', 'repeat-last', 'mac-battery'):
+        if task in ('cal-events', 'translate', 'repeat-last', 'mac-battery') or task.startswith('zh-'):
             return result.get('speech', 'Готово.')
         return 'JARVIS на связи, всё работает.'
 
@@ -202,21 +246,23 @@ class BargeInSpeaker:
         self.threshold, self.interrupted = threshold, False
 
     def __call__(self, text):
-        print('JARVIS:', text, flush=True)
+        from .chinese_tutor import display
+        print('JARVIS:', display(text), flush=True)
         if self.interrupted:  # the owner already cut in: stay quiet until the next command
             return False
         try:
-            data = self.fetch(text)
+            chunks = speech_chunks(text, self.fetch)
         except Exception:
             return False
-        self.player.play(data)
-        while self.player.active():
-            if max(self.wake.predict(self.read()).values()) >= self.threshold:
-                self.player.stop()
-                self.wake.reset()
-                self.interrupted = True
-                print('(перебили)', flush=True)
-                break
+        for data in chunks:
+            self.player.play(data)
+            while self.player.active():
+                if max(self.wake.predict(self.read()).values()) >= self.threshold:
+                    self.player.stop()
+                    self.wake.reset()
+                    self.interrupted = True
+                    print('(перебили)', flush=True)
+                    return False
         return True
 
 
