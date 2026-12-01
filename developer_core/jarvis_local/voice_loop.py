@@ -8,6 +8,7 @@ Protocol (feature 11): scenes are announced before they run and reported after.
 """
 from __future__ import annotations
 import argparse
+import json
 from pathlib import Path
 import numpy as np
 from .llm_planner import understand_smart
@@ -18,7 +19,8 @@ from .session import Denied, TrustedLocalSession
 
 RATE = 16000
 FRAME = 1280  # 80 ms, what openWakeWord expects
-READ_TASKS = ('status', 'doctor', 'briefing', 'media-status', 'audit', 'phone-queue', 'profile-show')
+READ_TASKS = ('status', 'doctor', 'briefing', 'media-status', 'audit', 'phone-queue', 'profile-show',
+              'cal-events', 'translate', 'repeat-last', 'mac-battery')
 WAKE_THRESHOLD = 0.15  # owner's voice peaks 0.19-0.42, room noise stays <= 0.07; lower = more sensitive
 BARGE_THRESHOLD = 0.45  # interrupting JARVIS mid-reply needs a loud clear wake: his own voice must not trip it
 
@@ -89,6 +91,11 @@ class VoiceAssistant:
             pass
         self.router.ws.journal.record('voice-command', 'PASS', tasks=[s['task'] for s in plan['steps']],
                                       chars=len(text), source=plan.get('source'), rollback=[])
+        try:  # «повтори» reads this back
+            (self.router.ws.state / 'last_speech.json').write_text(
+                json.dumps({'speech': answer}, ensure_ascii=False), encoding='utf-8')
+        except OSError:
+            pass
         self.speak(answer)
         return answer
 
@@ -107,6 +114,13 @@ class VoiceAssistant:
         if task == 'phone-queue':
             n = len(result.get('pending', []))
             return 'С телефона ждут %d запрос(а).' % n if n else 'Очередь пуста.'
+        if task == 'audit':
+            from .intent import NAMES
+            done = [NAMES.get(e.get('task', ''), e.get('task', '')) for e in result.get('entries', [])
+                    if e.get('status') == 'PASS' and e.get('task') != 'voice-command'][-6:]
+            return 'Последние действия: %s.' % '; '.join(done) if done else 'Журнал пока пуст.'
+        if task in ('cal-events', 'translate', 'repeat-last', 'mac-battery'):
+            return result.get('speech', 'Готово.')
         return 'JARVIS на связи, всё работает.'
 
 

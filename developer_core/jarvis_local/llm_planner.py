@@ -35,7 +35,10 @@ mac-volume {"level": 0..100} или {"delta": -50..50} — громкость м
 mac-screenshot {} — скриншот экрана; mac-type {"text"} — напечатать текст в активном окне;
 music-play {"query"} — включить музыку по названию: query дословно из фразы;
 list-add {"name", "item"} — добавить пункт в список; list-show {"name"} — показать список ("" — все списки);
-list-remove {"name", "item"} — убрать пункт; list-clear {"name"} — очистить список.'''
+list-remove {"name", "item"} — убрать пункт; list-clear {"name"} — очистить список.
+cal-events {"day": "today"|"tomorrow"} — события календаря мака; note-create {"text"} — заметка в Заметки;
+mac-battery {} — заряд батареи; mac-wifi {"on": true|false} — Wi-Fi; mac-dark {"on": true|false} — тёмная тема;
+translate {"text", "lang": "en"|"ru"} — перевести фразу; repeat-last {} — повторить мой последний ответ.'''
 SYSTEM = ('Ты планировщик ассистента JARVIS. Переведи русскую фразу пользователя в JSON-план. '
           'Отвечай ТОЛЬКО JSON: {"intent":"plan","steps":[{"task":...,"args":{...}}]} или '
           '{"intent":"unknown","reason":"..."}. Используй только задачи из списка. Не выдумывай пути, файлы, '
@@ -76,6 +79,11 @@ EXAMPLES = [
     ('напечатай «забрать посылку завтра»', {'intent': 'plan', 'steps': [
         {'task': 'mac-type', 'args': {'text': 'забрать посылку завтра'}}]}),
     ('сотри все мои фотографии', {'intent': 'unknown', 'reason': 'удаление запрещено'}),
+    ('какие планы на завтра', {'intent': 'plan', 'steps': [{'task': 'cal-events', 'args': {'day': 'tomorrow'}}]}),
+    ('переведи на английский до встречи', {'intent': 'plan', 'steps': [
+        {'task': 'translate', 'args': {'text': 'до встречи', 'lang': 'en'}}]}),
+    ('выруби вайфай', {'intent': 'plan', 'steps': [{'task': 'mac-wifi', 'args': {'on': False}}]}),
+    ('сколько осталось заряда', {'intent': 'plan', 'steps': [{'task': 'mac-battery', 'args': {}}]}),
 ]
 SCHEMA = {'type': 'object', 'properties': {
     'intent': {'type': 'string', 'enum': ['plan', 'unknown']},
@@ -121,7 +129,7 @@ def provenance_ok(plan, phrase):
                 walk(v, key)
         elif isinstance(value, str):
             v = _norm(value)
-            if key in ('op', 'name', 'cell'):
+            if key in ('op', 'name', 'cell', 'lang', 'day'):
                 return  # enums / cell refs: checked by the task validators downstream
             for suffix in ('-jarvis.', '-копия.'):
                 if key == 'dst' and suffix in v and v.replace(suffix, '.') in said:
