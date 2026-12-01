@@ -2,8 +2,8 @@
 # macOS/Linux counterpart of jarvis_boot.ps1: one logon entry point for all of JARVIS,
 # with a lightweight watchdog.
 #   1) waits (up to WAIT_SECONDS) for DNS + Tailscale, because at logon both are often not ready yet
-#   2) starts the phone side (jarvis_phone_start.sh) unless the gateway already answers
-#   3) warms the local Ollama model so the first phone question is fast
+#   2) starts the phone side (jarvis_phone_start.sh --no-voice-loop) unless the gateway already answers
+#   3) starts Ollama if it is installed, then warms the local model so the first question is fast
 #   4) every 30 s: restarts the phone side if the gateway died (at most 5 restarts per 10 min)
 # Usage: scripts/jarvis_boot.sh [--once] [--wait SECONDS]
 # Stop: kill this process (Activity Monitor: bash jarvis_boot.sh) or run with --once.
@@ -56,6 +56,13 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     sleep 5
 done
 log "network: dns=$dns tailscale=$ts_ok"
+
+# start the local model server if its app is installed (the manual install has no login entry)
+OLLAMA="$HOME/Applications/Ollama.app/Contents/Resources/ollama"
+if [ -x "$OLLAMA" ] && ! port_open 11434; then
+    (nohup "$OLLAMA" serve >>"$LOGDIR/ollama.log" 2>&1 &)
+    log 'ollama serve started'
+fi
 
 # warm the local answer model so the first phone question takes seconds, not a cold load
 for _ in $(seq 1 30); do port_open 11434 && break; sleep 2; done
