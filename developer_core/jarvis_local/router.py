@@ -57,6 +57,10 @@ TASKS = {
     'music-play': 'write',
     # Named lists (покупки/дела/…): stored locally, never executed
     'list-add': 'write', 'list-show': 'read', 'list-remove': 'write', 'list-clear': 'write',
+    # macOS built-in apps and system: calendar, notes, battery, Wi-Fi, dark mode
+    'cal-events': 'read', 'note-create': 'write', 'mac-battery': 'read', 'mac-wifi': 'write', 'mac-dark': 'write',
+    'translate': 'read',  # local Ollama model, the text never leaves the Mac
+    'repeat-last': 'read',  # the last spoken answer, from local state
     # Excel: the owner's real tables (Documents/Desktop/Downloads); edits keep a backup and roll back
     'excel-summary': 'read', 'excel-column': 'read', 'excel-find': 'read',
     'excel-create': 'write', 'excel-append': 'write', 'excel-open': 'write',
@@ -477,9 +481,18 @@ class UnifiedTaskRouter:
         item = self.reminders.add(parsed)
         self.ws.journal.record('reminder-add', 'PASS', reminder=item['id'], due=item['due'], repeat=item['repeat'],
                                rollback=[])
+        synced = False
+        try:
+            from . import platforms
+            if platforms.IS_MACOS and not item['repeat']:
+                from .mac_apps import reminders_add
+                synced = bool(reminders_add(item['text'], parsed['due']))  # iCloud -> the reminder reaches the iPhone
+        except Exception:
+            synced = False  # no Reminders.app access: the internal reminder still speaks and pushes
         every = 'каждый день, начиная ' if item['repeat'] == 'daily' else 'каждую неделю, начиная ' if item['repeat'] else ''
-        return {'status': 'PASS', 'reminder': item,
-                'speech': 'Напомню %s%s: %s.' % (every, when_words(parsed['due']), item['text'])}
+        return {'status': 'PASS', 'reminder': item, 'synced': synced,
+                'speech': 'Напомню %s%s: %s.%s' % (every, when_words(parsed['due']), item['text'],
+                                                   ' Записал в Напоминания.' if synced else '')}
 
     def _reminder_list(self):
         import datetime
@@ -570,6 +583,61 @@ class UnifiedTaskRouter:
         self.ws.journal.record('list-clear', 'PASS', list=name, removed=n, rollback=[])
         return {'status': 'PASS', 'removed': n,
                 'speech': ('Очистил список %s, было %d.' % (name, n)) if n else 'Список %s и так пуст.' % name}
+
+    # ---- macOS built-in apps and system ----
+
+    def _cal_events(self, day='today'):
+        from .mac_apps import calendar_events
+        off = {'today': 0, 'tomorrow': 1}.get(day)
+        if off is None:
+            raise Denied('День: today/tomorrow')
+        evs = calendar_events(off)
+        word = 'Сегодня' if off == 0 else 'Завтра'
+        if not evs:
+            return {'status': 'PASS', 'events': [], 'speech': '%s в календаре ничего нет.' % word}
+        items = ['%02d:%02d — %s' % (e['hh'], e['mm'], e['title']) for e in evs[:6]]
+        return {'status': 'PASS', 'events': evs,
+                'speech': '%s в календаре: %s.' % (word, '; '.join(items))}
+
+    def _note_create(self, text):
+        from .mac_apps import notes_create
+        self.session.confirm({'task': 'note-create', 'chars': len(text)})
+        title = notes_create(text)
+        self.ws.journal.record('note-create', 'PASS', title=title[:60], rollback=[])
+        return {'status': 'PASS', 'title': title, 'speech': 'Записал в заметки: %s.' % title}
+
+    def _mac_battery(self):
+        from .mac_control import battery
+        return battery()
+
+    def _mac_wifi(self, on):
+        from .mac_control import wifi
+        return wifi(self.session, on)
+
+    def _mac_dark(self, on):
+        from .mac_control import dark_mode
+        return dark_mode(self.session, on)
+
+    def _translate(self, text, lang='en'):
+        from .llm_planner import _ollama
+        target = {'en': 'английский', 'ru': 'русский'}.get(lang)
+        if target is None:
+            raise Denied('Перевожу только на английский и русский')
+        messages = [{'role': 'system', 'content':
+                     'Переведи текст пользователя на %s язык. Ответь только переводом, без пояснений.' % target},
+                    {'role': 'user', 'content': text}]
+        out = _ollama(messages, timeout=60).strip().strip('"«»')
+        self.ws.journal.record('translate', 'PASS', chars=len(text), lang=lang, rollback=[])
+        return {'status': 'PASS', 'text': out, 'lang': lang, 'speech': out}
+
+    def _repeat_last(self):
+        import json
+        try:
+            data = json.loads((self.ws.state / 'last_speech.json').read_text(encoding='utf-8'))
+            text = data.get('speech') or data.get('text', '')
+        except (OSError, ValueError):
+            text = ''
+        return {'status': 'PASS', 'speech': text or 'Пока нечего повторять.'}
 
 
     @property

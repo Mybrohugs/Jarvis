@@ -8,6 +8,7 @@ Everything else stays in the queue for a person at the PC.
 from __future__ import annotations
 import argparse
 import collections
+import json
 import time
 from .pwa_gateway import PhoneQueue
 from .router import UnifiedTaskRouter
@@ -29,6 +30,9 @@ ALLOWED = ('media-volume', 'media-mute', 'media-scene',
            'mac-volume', 'mac-mute', 'mac-screenshot', 'mac-type',  # this Mac: sound, screen, typing
            'music-play',  # SearXNG -> a YouTube link opened in the browser
            'list-add', 'list-show', 'list-remove', 'list-clear',  # named lists: text only, never executed
+           'cal-events', 'note-create',  # Calendar.app read / Notes.app create (macOS)
+           'mac-battery', 'mac-wifi', 'mac-dark',  # this Mac: battery read, Wi-Fi, appearance
+           'translate', 'repeat-last',  # local model translation; repeat the last answer
            'chat-reply')  # greetings: a fixed reply
 PROFILE_KINDS = ('name', 'hobby', 'like', 'dislike', 'fact')
 
@@ -83,6 +87,27 @@ def validate(auto):
         if set(args) - {'name'} or not isinstance(args.get('name', ''), str) or len(args.get('name', '')) > 40:
             raise Denied('Bad list name')
         return task, {'name': args.get('name', '')}
+    if task == 'cal-events':
+        if set(args) - {'day'} or args.get('day', 'today') not in ('today', 'tomorrow'):
+            raise Denied('Bad calendar day')
+        return task, {'day': args.get('day', 'today')}
+    if task == 'note-create':
+        if set(args) != {'text'} or not isinstance(args['text'], str) or not 1 <= len(args['text']) <= 2000:
+            raise Denied('Bad note text')
+        return task, {'text': args['text']}
+    if task in ('mac-battery', 'repeat-last'):
+        if args:
+            raise Denied('No arguments expected')
+        return task, {}
+    if task in ('mac-wifi', 'mac-dark'):
+        if set(args) != {'on'} or type(args['on']) is not bool:
+            raise Denied('Bad on/off')
+        return task, {'on': args['on']}
+    if task == 'translate':
+        if set(args) != {'text', 'lang'} or not isinstance(args['text'], str) \
+                or not 1 <= len(args['text']) <= 300 or args['lang'] not in ('en', 'ru'):
+            raise Denied('Bad translate command')
+        return task, {'text': args['text'], 'lang': args['lang']}
     if task == 'chat-reply':
         if set(args) != {'kind'} or args['kind'] not in ('greet', 'how', 'thanks', 'bye'):
             raise Denied('Bad chat reply')
@@ -236,6 +261,7 @@ def speech_for(task, result):
     after = result.get('after') or {}
     if task == 'media-scene' or task.startswith(('pc-', 'profile-', 'reminder-', 'music', 'home-', 'screen-', 'web-', 'chat-',
                                                   'app-', 'file-open', 'desktop-', 'windows-list', 'mac-', 'list-',
+                                                  'cal-', 'note-', 'translate', 'repeat-',
                                                   'briefing')):
         return result.get('speech') or 'Готово.'
     if result.get('status') != 'PASS':
@@ -273,9 +299,9 @@ class PhoneExecutor:
         try:
             for task, args in checked:
                 speech.append(speech_for(task, self.router.dispatch(task, **self.capped(task, args))))
-            self.queue.close(item['id'], 'done',
-                             self.personal(item['text'], [label(t, a) for t, a in checked], ' '.join(speech)),
-                             origin='phone-executor')
+            text = self.personal(item['text'], [label(t, a) for t, a in checked], ' '.join(speech))
+            self._remember(text)
+            self.queue.close(item['id'], 'done', text, origin='phone-executor')
         except (Denied, OSError, ValueError) as exc:
             self.queue.close(item['id'], 'failed', 'Не получилось: ' + str(exc)[:120], origin='phone-executor')
 
@@ -298,8 +324,9 @@ class PhoneExecutor:
                 task, args = validate(item['auto'])
                 args = self.capped(task, args)
                 result = self.router.dispatch(task, **args)
-                self.queue.close(item['id'], 'done', self.personal(item['text'], [label(task, args)],
-                                                                   speech_for(task, result)),
+                spoken = self.personal(item['text'], [label(task, args)], speech_for(task, result))
+                self._remember(spoken)
+                self.queue.close(item['id'], 'done', spoken,
                                  origin='phone-executor', link=result.get('link'), text=result.get('text'))
             except (Denied, OSError, ValueError) as exc:
                 self.queue.close(item['id'], 'failed', 'Не получилось: ' + str(exc)[:120], origin='phone-executor')
@@ -345,6 +372,14 @@ class PhoneExecutor:
 
     def heartbeat(self):
         (self.router.ws.state / 'executor_heartbeat.txt').write_text('%.0f' % time.time(), encoding='ascii')
+
+    def _remember(self, speech):
+        """The last spoken answer, so a later «повтори» can read it back (voice loop writes the same file)."""
+        try:
+            (self.router.ws.state / 'last_speech.json').write_text(
+                json.dumps({'speech': speech, 'utc': time.time()}, ensure_ascii=False), encoding='utf-8')
+        except OSError:
+            pass
 
     def scheduled(self, now=None):
         """Feature 4/5: morning briefing at the configured time + hourly doctor alerts (push)."""

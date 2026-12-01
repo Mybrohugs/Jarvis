@@ -230,5 +230,155 @@ class RouterWiringTests(unittest.TestCase):
             self.assertTrue(hasattr(router_cls, '_' + task.replace('-', '_')), task)
 
 
+class FakeProc:
+    def __init__(self, stdout='', returncode=0):
+        self.stdout, self.returncode = stdout, returncode
+
+
+@unittest.skipUnless(IS_MACOS, 'macOS-only module')
+class MacAppsTests(unittest.TestCase):
+    def test_calendar_parses_and_sorts(self):
+        from developer_core.jarvis_local import mac_apps
+        out = FakeProc('14|5|Созвон\n9|30|Завтрак\nbad line\n')
+        events = mac_apps.calendar_events(0, run=lambda script, timeout=25: out)
+        self.assertEqual(events, [{'hh': 9, 'mm': 30, 'title': 'Завтрак'},
+                                  {'hh': 14, 'mm': 5, 'title': 'Созвон'}])
+
+    def test_calendar_denied_on_error(self):
+        from developer_core.jarvis_local import mac_apps
+        with self.assertRaises(Denied):
+            mac_apps.calendar_events(0, run=lambda script, timeout=25: FakeProc(returncode=1))
+        with self.assertRaises(Denied):
+            mac_apps.calendar_events(9, run=lambda script, timeout=25: FakeProc())  # too far ahead
+
+    def test_reminder_script_has_date_components_and_escapes(self):
+        from developer_core.jarvis_local import mac_apps
+        import datetime
+        seen = []
+        due = datetime.datetime(2026, 12, 25, 18, 30)
+        self.assertTrue(mac_apps.reminders_add('сказать "спасибо"', due,
+                                               run=lambda script: seen.append(script) or FakeProc()))
+        script = seen[0]
+        self.assertIn('set year of d to 2026', script)
+        self.assertIn('set month of d to 12', script)
+        self.assertIn('set day of d to 25', script)
+        self.assertIn('set hours of d to 18', script)
+        self.assertIn('\\"спасибо\\"', script)
+        with self.assertRaises(Denied):
+            mac_apps.reminders_add('', due, run=lambda script: FakeProc())
+
+    def test_note_title_and_denied(self):
+        from developer_core.jarvis_local import mac_apps
+        seen = []
+        title = mac_apps.notes_create('купить хлеб\nи молоко', run=lambda script: seen.append(script) or FakeProc())
+        self.assertEqual(title, 'купить хлеб')
+        self.assertIn('Notes', seen[0])
+        self.assertIn('купить хлеб', seen[0])
+        with self.assertRaises(Denied):
+            mac_apps.notes_create('x', run=lambda script: FakeProc(returncode=1))
+
+
+@unittest.skipUnless(IS_MACOS, 'macOS-only module')
+class MacSystemTests(unittest.TestCase):
+    def setUp(self):
+        self.session = TrustedLocalSession.for_tests(lambda s, c: True)
+
+    def test_battery(self):
+        pmset = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=123)\t87%; charging; 1:23 remaining\n"
+        r = mac_control.battery(run=lambda *a, **k: FakeProc(pmset))
+        self.assertEqual((r['percent'], r['charging']), (87, True))
+        self.assertIn('87%', r['speech'])
+        r = mac_control.battery(run=lambda *a, **k: FakeProc("Now drawing from 'Battery Power'\n55%; discharging\n"))
+        self.assertFalse(r['charging'])
+        with self.assertRaises(Denied):
+            mac_control.battery(run=lambda *a, **k: FakeProc('no battery', returncode=1))
+
+    def test_wifi(self):
+        ports = 'Hardware Port: Wi-Fi\nDevice: en0\nHardware Port: Thunderbolt\nDevice: en1\n'
+        calls = []
+        r = mac_control.wifi(self.session, False, run=lambda cmd, **k: (
+            calls.append(cmd) or (FakeProc(ports) if '-listallhardwareports' in cmd else FakeProc())))
+        self.assertFalse(r['on'])
+        self.assertEqual(calls[-1][:3], ['networksetup', '-setairportpower', 'en0'])
+        with self.assertRaises(Denied):  # no Wi-Fi module found
+            mac_control.wifi(self.session, True, run=lambda cmd, **k: FakeProc('nothing here'))
+
+    def test_dark_mode(self):
+        old = mac_control._osascript
+        seen = []
+        mac_control._osascript = lambda s, timeout=10: seen.append(s) or FakeProc()
+        try:
+            self.assertTrue(mac_control.dark_mode(self.session, True)['dark'])
+            self.assertIn('dark mode to true', seen[-1])
+        finally:
+            mac_control._osascript = old
+
+
+class IntentRound2Tests(unittest.TestCase):
+    def steps(self, phrase):
+        plan = intent.understand(phrase)
+        self.assertEqual(plan['intent'], 'plan', plan.get('reason'))
+        return plan['steps']
+
+    @unittest.skipUnless(IS_MACOS, 'macOS-only rules')
+    def test_calendar_notes_mac(self):
+        self.assertEqual(self.steps('что в календаре')[0], {'task': 'cal-events', 'args': {'day': 'today'}})
+        self.assertEqual(self.steps('какие планы на завтра')[0], {'task': 'cal-events', 'args': {'day': 'tomorrow'}})
+        self.assertEqual(self.steps('запиши в заметки купить хлеб')[0],
+                         {'task': 'note-create', 'args': {'text': 'купить хлеб'}})
+        self.assertEqual(self.steps('сколько заряда')[0], {'task': 'mac-battery', 'args': {}})
+        self.assertEqual(self.steps('выключи вайфай')[0], {'task': 'mac-wifi', 'args': {'on': False}})
+        self.assertEqual(self.steps('тёмная тема')[0], {'task': 'mac-dark', 'args': {'on': True}})
+        s = self.steps('рабочий режим')
+        self.assertEqual([x['task'] for x in s], ['app-open', 'app-open'])
+
+    def test_translate_and_repeat(self):
+        s = self.steps('переведи на английский до встречи')
+        self.assertEqual(s, [{'task': 'translate', 'args': {'text': 'до встречи', 'lang': 'en'}}])
+        s = self.steps('как будет привет по-английски')
+        self.assertEqual(s[0]['args'], {'text': 'привет', 'lang': 'en'})
+        self.assertEqual(self.steps('повтори'), [{'task': 'repeat-last', 'args': {}}])
+        self.assertEqual(self.steps('ещё раз'), [{'task': 'repeat-last', 'args': {}}])
+        # «переведи деньги» stays a refusal, not a translation
+        self.assertEqual(intent.understand('переведи деньги маме')['intent'], 'refused')
+
+    def test_tasks_registered(self):
+        for task in ('cal-events', 'note-create', 'mac-battery', 'mac-wifi', 'mac-dark',
+                     'translate', 'repeat-last'):
+            self.assertIn(task, TASKS)
+            self.assertIn(task, intent.PLANNABLE)
+
+
+class PhoneValidateRound2Tests(unittest.TestCase):
+    def test_new_tasks_validated(self):
+        from developer_core.jarvis_local.phone_executor import validate
+        self.assertEqual(validate({'task': 'cal-events', 'args': {}}), ('cal-events', {'day': 'today'}))
+        self.assertEqual(validate({'task': 'cal-events', 'args': {'day': 'tomorrow'}}),
+                         ('cal-events', {'day': 'tomorrow'}))
+        self.assertEqual(validate({'task': 'note-create', 'args': {'text': 'хлеб'}}),
+                         ('note-create', {'text': 'хлеб'}))
+        self.assertEqual(validate({'task': 'mac-battery', 'args': {}}), ('mac-battery', {}))
+        self.assertEqual(validate({'task': 'mac-wifi', 'args': {'on': False}}), ('mac-wifi', {'on': False}))
+        self.assertEqual(validate({'task': 'mac-dark', 'args': {'on': True}}), ('mac-dark', {'on': True}))
+        self.assertEqual(validate({'task': 'translate', 'args': {'text': 'привет', 'lang': 'en'}}),
+                         ('translate', {'text': 'привет', 'lang': 'en'}))
+        self.assertEqual(validate({'task': 'repeat-last', 'args': {}}), ('repeat-last', {}))
+        for bad in ({'task': 'cal-events', 'args': {'day': 'послезавтра'}},
+                    {'task': 'note-create', 'args': {'text': ''}},
+                    {'task': 'mac-wifi', 'args': {'on': 'да'}},
+                    {'task': 'translate', 'args': {'text': 'привет', 'lang': 'de'}},
+                    {'task': 'repeat-last', 'args': {'x': 1}},
+                    {'task': 'mac-battery', 'args': {'level': 1}}):
+            with self.assertRaises(Denied, msg=str(bad)):
+                validate(bad)
+
+
+class RouterWiringRound2Tests(unittest.TestCase):
+    def test_handlers_exist(self):
+        for task in ('cal-events', 'note-create', 'mac-battery', 'mac-wifi', 'mac-dark',
+                     'translate', 'repeat-last'):
+            self.assertTrue(hasattr(UnifiedTaskRouter, '_' + task.replace('-', '_')), task)
+
+
 if __name__ == '__main__':
     unittest.main()
