@@ -51,6 +51,12 @@ TASKS = {
     # Browser operator: the owner's own browser; downloads/saved answers roll back like Explorer copies
     'web-search': 'write', 'web-open': 'write', 'web-open-result': 'write', 'web-site-search': 'write',
     'web-download': 'write', 'web-save': 'write',
+    # Mac control: system volume/mute, screenshot, typing into the active window
+    'mac-volume': 'write', 'mac-mute': 'write', 'mac-screenshot': 'local', 'mac-type': 'ui',
+    # Music by name: SearXNG -> YouTube link opened in the default browser
+    'music-play': 'write',
+    # Named lists (покупки/дела/…): stored locally, never executed
+    'list-add': 'write', 'list-show': 'read', 'list-remove': 'write', 'list-clear': 'write',
     # Excel: the owner's real tables (Documents/Desktop/Downloads); edits keep a backup and roll back
     'excel-summary': 'read', 'excel-column': 'read', 'excel-find': 'read',
     'excel-create': 'write', 'excel-append': 'write', 'excel-open': 'write',
@@ -491,6 +497,80 @@ class UnifiedTaskRouter:
         self.ws.journal.record('reminder-cancel', 'PASS', cancelled=n, rollback=[])
         return {'status': 'PASS', 'cancelled': n,
                 'speech': ('Отменил напоминаний: %d.' % n) if n else 'Таких напоминаний нет.'}
+
+    # ---- Mac control (macOS only) ----
+
+    def _mac_volume(self, level=None, delta=None):
+        from .mac_control import volume
+        return volume(self.session, level, delta)
+
+    def _mac_mute(self, on):
+        from .mac_control import mute
+        return mute(self.session, on)
+
+    def _mac_screenshot(self):
+        from .mac_control import screenshot
+        self.session.confirm({'task': 'mac-screenshot'})
+        return screenshot(self.ws)
+
+    def _mac_type(self, text):
+        from .mac_control import type_text
+        return type_text(self.session, text)
+
+    def _music_play(self, query):
+        from .music_web import play
+        result = play(self.session, query)
+        self.ws.journal.record('music-play', 'PASS', query=query[:80], url=result['url'], rollback=[])
+        return result
+
+    # ---- named lists ----
+
+    @property
+    def lists(self):
+        from .lists import Lists
+        return Lists(self.ws.state)
+
+    def _list_add(self, name, item):
+        self.session.confirm({'task': 'list-add', 'list': name})
+        try:
+            result = self.lists.add(name, item)
+        except ValueError as exc:
+            raise Denied(str(exc)) from None
+        self.ws.journal.record('list-add', 'PASS', list=name, added=result['added'], rollback=[])
+        if result['added']:
+            speech = 'Добавил в список %s: %s.' % (name, result['item'])
+        else:
+            speech = 'В списке %s уже есть: %s.' % (name, result['item'])
+        return {'status': 'PASS', **result, 'speech': speech}
+
+    def _list_show(self, name=''):
+        if not name:
+            names = self.lists.names()
+            if not names:
+                return {'status': 'PASS', 'lists': [], 'speech': 'Списков пока нет.'}
+            counts = {n: len(self.lists.show(n)) for n in names}
+            return {'status': 'PASS', 'lists': counts,
+                    'speech': 'У вас списки: %s.' % ', '.join('%s (%d)' % (n, c) for n, c in counts.items())}
+        items = self.lists.show(name)
+        if not items:
+            return {'status': 'PASS', 'items': [], 'speech': 'Список %s пуст.' % name}
+        return {'status': 'PASS', 'items': items,
+                'speech': 'Список %s: %s.' % (name, '; '.join(items[:15]))}
+
+    def _list_remove(self, name, item):
+        self.session.confirm({'task': 'list-remove', 'list': name})
+        n = self.lists.remove(name, item)
+        self.ws.journal.record('list-remove', 'PASS', list=name, removed=n, rollback=[])
+        return {'status': 'PASS', 'removed': n,
+                'speech': ('Убрал из списка %s: %s.' % (name, item)) if n else 'В списке %s такого нет.' % name}
+
+    def _list_clear(self, name):
+        self.session.confirm({'task': 'list-clear', 'list': name})
+        n = self.lists.clear(name)
+        self.ws.journal.record('list-clear', 'PASS', list=name, removed=n, rollback=[])
+        return {'status': 'PASS', 'removed': n,
+                'speech': ('Очистил список %s, было %d.' % (name, n)) if n else 'Список %s и так пуст.' % name}
+
 
     @property
     def music_pc(self):

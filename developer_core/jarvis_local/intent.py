@@ -385,7 +385,7 @@ MUSIC_RULES = (
      r'|останови\s+(?:музыку|видео|трек|песню)|^стоп\s+(?:музыка|видео)', 'pause'),
     (r'^(?:продолжи|продолжай|играй\s+дальше|сними\s+с\s+паузы|сними\s+паузу|сними\s+с\s+пауз\w+)'
      r'|^включи\s+(?:музыку\s+)?дальше', 'play'),
-    (r'^включи\s+(?:музыку|трек|песню|что-нибудь)\b|^музыку\b|^давай\s+музыку|^поставь\s+(?:музыку|трек|песню)', 'play'),
+    (r'^включи\s+(?:музыку|трек|песню|что-нибудь)$|^музыку$|^давай\s+музыку$|^поставь\s+(?:музыку|трек|песню)$', 'play'),
     (r'\bследующ\w+\s*(?:трек|песн\w*|композици\w*|видео)?|^пропусти\b|^переключи\s+(?:трек|песню)', 'next'),
     (r'\bпредыдущ\w+\s*(?:трек|песн\w*|композици\w*|видео)?|^верни\s+(?:трек|песню)|^прошл\w+\s+(?:трек|песн\w*)',
      'previous'),
@@ -402,11 +402,115 @@ def music_plan(text):
     return []
 
 
+MUSIC_PLAY = re.compile(r'^(?:включи|поставь|вруби|запусти|дай)\s+(?:мне\s+)?'
+                        r'(?:трек|песню|песню\s+группы|музыку\s+в\s+стиле|композицию)?\s*(.{2,120})$', re.I)
+MUSIC_PLAY_STOP = re.compile(r'^(?:музыку|трек|песню|что-нибудь|что\s+нибудь|свет\w*|ламп\w*|телевизор|тв|'
+                             r'плейстейшн|playstation|приставк\w*|пс5|ps5)$', re.I)
+
+
+def music_web_plan(text):
+    """"включи Rammstein" / "поставь песню Нирваны" -> find on YouTube and play in the browser.
+
+    Deliberately after music_plan (pause/next/...) and refusing single device words, folders,
+    apps and "на ютубе ..." phrases (those belong to the home rules / browser site search)."""
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    m = MUSIC_PLAY.match(raw.lower())
+    if not m:
+        return []
+    query_raw = raw[m.start(1):m.end(1)].strip(' «»"')
+    query_low = query_raw.lower()
+    if not query_low or MUSIC_PLAY_STOP.match(query_low) or re.match(r'(?:на|в)\s+\S', query_low):
+        return []
+    # devices, scenes, volume and multi-action phrases belong to the home/media/clause rules
+    if re.search(HOME_WORDS + r'|плейстейшн|playstation|приставк|\bтв\b|телевизор|громкост|\bзвук\b|режим|'
+                 r'\b(?:и|потом|затем)\s+(?:поставь|включи|выключи|сделай)', query_low):
+        return []
+    from .apps import APPS, FOLDERS, SITES
+    if query_low in set(FOLDERS) | set(SITES) | set(APPS):
+        return []
+    return [_step('music-play', query=query_raw)]
+
+
+def lists_plan(text):
+    """Named lists: "добавь молоко в список покупок", "что в списке дел", "очисти список покупок"."""
+    from .lists import parse
+    t = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I)
+    low = t.lower().strip(' .!?')
+    if re.fullmatch(r'(?:какие|покажи)\s+(?:у меня\s+)?(?:есть\s+)?списки|мои списки', low):
+        return [_step('list-show', name='')]
+    parsed = parse(t)
+    if not parsed:
+        return []
+    if parsed['op'] == 'add':
+        return [_step('list-add', name=parsed['list'], item=parsed['item'])]
+    if parsed['op'] == 'show':
+        return [_step('list-show', name=parsed['list'])]
+    if parsed['op'] == 'remove':
+        return [_step('list-remove', name=parsed['list'], item=parsed['item'])]
+    return [_step('list-clear', name=parsed['list'])]
+
+
+BRIEFING_PHRASES = re.compile(r'^(?:утренний\s+брифинг|брифинг|сводк\w+\s+дня|что\s+у\s+меня\s+сегодня(?:\s+запланировано)?|'
+                              r'что\s+сегодня\s+(?:по\s+планам|намечено)|расскажи\s+план\s+на\s+день|план\s+на\s+сегодня)$')
+
+
+def briefing_plan(text):
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if BRIEFING_PHRASES.match(low):
+        return [_step('briefing')]
+    m = re.fullmatch(r'(?:запомни\s+)?(?:мой\s+)?город\s+(?:—|-|–|это|:)?\s*([А-ЯЁа-яёA-Za-z\- ]{2,40})', low)
+    if m:
+        return [_step('briefing-city', city=m.group(1).strip())]
+    return []
+
+
+MAC_WORDS = r'(?:на\s+)?(?:мак\w*|макбук\w*|компьютер\w*|ноутбук\w*|систем\w+)'
+
+
+def mac_plan(text):
+    """macOS-only phrases: system volume/mute, screenshot, screen description, typing."""
+    from . import platforms
+    if not platforms.IS_MACOS:
+        return []
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    low = raw.lower()
+    if re.fullmatch(r'(?:сделай\s+)?(?:скриншот|снимок\s+экрана)\s+%s|сними\s+экран\s+мак\w*' % MAC_WORDS, low):
+        return [_step('mac-screenshot')]
+    if re.fullmatch(r'что\s+(?:у меня\s+)?(?:сейчас\s+)?на\s+экране|опиши\s+(?:мой\s+)?экран|'
+                    r'что\s+на\s+мо[её]м\s+экране', low):
+        return [_step('screen-describe')]
+    m = re.fullmatch(r'(?:напечатай|набери|впечатай)\s+(?:текст\s+)?[«"“]?(.{1,2000}?)[»"”]?', raw, re.I)
+    if m and not re.search(r'блокнот', low):
+        return [_step('mac-type', text=m.group(1).strip())]
+    if re.fullmatch(r'(?:выключи|убери|отключи)\s+звук\s+%s|без\s+звука\s+%s' % (MAC_WORDS, MAC_WORDS), low):
+        return [_step('mac-mute', on=True)]
+    if re.fullmatch(r'(?:включи|верни)\s+звук\s+%s' % MAC_WORDS, low):
+        return [_step('mac-mute', on=False)]
+    num = re.search(r'(\d{1,3})', low)
+    if re.search(r'громкост\w*\s+%s|%s\s+громкост\w*' % (MAC_WORDS, MAC_WORDS), low):
+        if num:
+            return [_step('mac-volume', level=min(100, int(num.group(1))))]
+        return [_step('mac-volume')]
+    m = re.fullmatch(r'(?:сделай\s+)?%s\s+(громче|погромче|тише|потише)(?:\s+на\s+(\d{1,2}))?' % MAC_WORDS, low)
+    if m:
+        n = int(m.group(2) or 10)
+        return [_step('mac-volume', delta=n if 'громче' in m.group(1) else -n)]
+    return []
+
+
 HOME_WORDS = r'свет|ламп|люстр|торшер|подсветк|светильник|розетк|\bбра\b'
 
 
 ROUTINE_PHRASES = (('home', r'я\s+(?:дома|пришёл|пришел|вернулся)'), ('away', r'я\s+(?:ушёл|ушел|ухожу)'),
                    ('morning', r'доброе\s+утро'), ('evening', r'(?:вечер\s+добрый|добрый\s+вечер)'))
+
+
+def _yandex_configured():
+    try:
+        from .yandex_iot import keys
+        return bool(keys().configured())
+    except Exception:
+        return False
 
 
 def home_plan(text):
@@ -416,6 +520,8 @@ def home_plan(text):
         return [_step('home-devices')]
     for name, pat in ROUTINE_PHRASES:
         if re.fullmatch(r'(?:%s)(?:\s*,?\s*(?:джарвис|jarvis))?' % pat, low):
+            if not _yandex_configured():  # no smart home here: "доброе утро" still deserves the day briefing
+                return [_step('briefing')] if name == 'morning' else []
             return [_step('home-routine', name=name)]
     m = re.match(r'^(?:запусти|включи)\s+сценари\w*\s+[«"]?(.+?)[»"]?$', low)
     if m:
@@ -566,22 +672,11 @@ def understand(text):
     rest = re.sub(r'^\s*(?:%s)[\s,!.]+(?:(?:джарвис|jarvis)[\s,!.]+)?' % GREET, '', text, flags=re.I)
     if rest != text and rest.strip():
         text = rest
-    steps = reminder_plan(text) or music_plan(text) or home_plan(text) or web_plan(text) or browser_plan(text) or \
+    steps = reminder_plan(text) or briefing_plan(text) or lists_plan(text) or mac_plan(text) or \
+        music_plan(text) or home_plan(text) or web_plan(text) or browser_plan(text) or \
         docs_merge_plan(text) or apps_plan(text)
     if steps:
         return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
-    if not DANGEROUS.search(re.sub(QUOTED, ' ', text)):
-        steps = profile_plan(text)
-        if steps:
-            return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
-        # The phone quick-command phrases (PC search, send, clipboard, screen, scenes...) are
-        # understood everywhere: PC CLI, the "Hey JARVIS" voice loop and phone free speech.
-        from .pwa_gateway import phone_quick_command
-        quick = phone_quick_command(re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I))
-        if quick and (quick['task'].startswith('pc-') or quick['task'] == 'screen-describe') \
-                and quick['task'] in TASKS:  # media phrases: rules below
-            steps = [_step(quick['task'], **quick['args'])]
-            return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
     # Quoted text is user content (e.g. a note "купить молоко"), not an instruction.
     unquoted = re.sub(QUOTED, ' ', text)
     if DANGEROUS.search(unquoted):
@@ -589,6 +684,20 @@ def understand(text):
                 'reason': 'Удаление, форматирование, выключение, пароли и платежи JARVIS не выполняет.'}
     if UNSUPPORTED.search(unquoted):
         return {'intent': 'refused', 'steps': [], 'reason': 'Отправка сообщений и публикация пока не подключены.'}
+    steps = music_web_plan(text)  # after the guards: "запусти format c:" must never become a search query
+    if steps:
+        return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
+    steps = profile_plan(text)
+    if steps:
+        return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
+    # The phone quick-command phrases (PC search, send, clipboard, screen, scenes...) are
+    # understood everywhere: PC CLI, the "Hey JARVIS" voice loop and phone free speech.
+    from .pwa_gateway import phone_quick_command
+    quick = phone_quick_command(re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I))
+    if quick and (quick['task'].startswith('pc-') or quick['task'] == 'screen-describe') \
+            and quick['task'] in TASKS:  # media phrases: rules below
+        steps = [_step(quick['task'], **quick['args'])]
+        return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
     # Split "A и B" / "A, затем B" into clauses, but never inside quotes.
     protected = re.sub(QUOTED, lambda m: m.group(0).replace(' и ', ' \x00 ').replace(',', '\x01').replace(';', '\x02'), text)
     clauses = [c.replace('\x00', 'и').replace('\x01', ',').replace('\x02', ';')
@@ -670,6 +779,11 @@ NAMES = {'status': 'показать статус', 'audit': 'показать �
          'doc-append': 'дописать абзац (резервная копия, с отменой)', 'doc-pdf': 'сохранить документ в PDF (с отменой)',
          'pdf-merge': 'объединить PDF в новый файл (с отменой)', 'pdf-ocr': 'распознать скан в текстовый PDF (с отменой)',
          'doc-open': 'открыть документ',
+         'mac-volume': 'изменить громкость мака', 'mac-mute': 'выключить/включить звук мака',
+         'mac-screenshot': 'снять скриншот', 'mac-type': 'напечатать текст в активном окне',
+         'music-play': 'включить музыку по названию (YouTube)',
+         'list-add': 'добавить в список', 'list-show': 'показать список',
+         'list-remove': 'убрать из списка', 'list-clear': 'очистить список',
          'web-search': 'найти ссылки в интернете', 'web-open': 'открыть сайт в браузере',
          'web-open-result': 'открыть ссылку из найденного', 'web-site-search': 'искать на сайте в браузере',
          'web-download': 'скачать файл в Загрузки (с отменой)', 'web-save': 'сохранить ответ в Документы (с отменой)'}
