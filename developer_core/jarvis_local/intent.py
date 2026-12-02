@@ -824,10 +824,13 @@ def understand(text):
             from .explorer import TITLES
             c = c + ' в ' + TITLES[last_folder].lower()  # "...и покажи, что получилось" -> same folder
         part = _clause(c)
-        if part is None and QUESTION.match(_bare(text)) and not PERSONAL.search(_bare(text)):
-            # A plain question nothing else understood: answer it from the internet (text only).
-            steps = [_step('web-answer', question=_bare(text))]
-            return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
+        if part is None:
+            # «ты знаешь …?» is a conversational frame, not a personal question: strip it before the check
+            bare = re.sub(r'^(?:а\s+)?(?:ты|вы)\s+(?:знаешь|знаете)\s*,?\s*', '', _bare(text), flags=re.I)
+            if QUESTION.match(bare) and not PERSONAL.search(bare):
+                # A plain question nothing else understood: answer it from the internet (text only).
+                steps = [_step('web-answer', question=bare)]
+                return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
         if part is None:
             return {'intent': 'unknown', 'steps': [], 'reason': 'Не понял: «%s»' % c.strip()[:120]}
         if isinstance(part, dict):
