@@ -21,7 +21,7 @@ RATE = 16000
 FRAME = 1280  # 80 ms, what openWakeWord expects
 READ_TASKS = ('status', 'doctor', 'briefing', 'media-status', 'audit', 'phone-queue', 'profile-show',
               'cal-events', 'translate', 'repeat-last', 'mac-battery',
-              'zh-lesson', 'zh-quiz', 'zh-answer', 'zh-dialogue', 'zh-progress')
+              'zh-lesson', 'zh-quiz', 'zh-answer', 'zh-dialogue', 'zh-progress', 'zh-echo')
 WAKE_THRESHOLD = 0.15  # owner's voice peaks 0.19-0.42, room noise stays <= 0.07; lower = more sensitive
 BARGE_THRESHOLD = 0.45  # interrupting JARVIS mid-reply needs a loud clear wake: his own voice must not trip it
 
@@ -135,6 +135,22 @@ class VoiceAssistant:
             pass
         self.router.ws.journal.record('voice-command', 'PASS', tasks=[s['task'] for s in plan['steps']],
                                       chars=len(text), source=plan.get('source'), rollback=[])
+        try:  # «повтори» reads this back
+            (self.router.ws.state / 'last_speech.json').write_text(
+                json.dumps({'speech': answer}, ensure_ascii=False), encoding='utf-8')
+        except OSError:
+            pass
+        self.speak(answer)
+        return answer
+
+    def handle_echo(self, audio):
+        """Tone drill: the recording IS the answer (Russian STT of Chinese is useless, pitch is not)."""
+        from . import chinese_tutor
+        try:
+            answer = chinese_tutor.echo_check(self.router.ws.state, audio)['speech']
+        except Denied as exc:
+            answer = 'Не получилось: %s.' % str(exc)[:80]
+        self.router.ws.journal.record('voice-command', 'PASS', tasks=['zh-echo'], source='zh-echo', rollback=[])
         try:  # «повтори» reads this back
             (self.router.ws.state / 'last_speech.json').write_text(
                 json.dumps({'speech': answer}, ensure_ascii=False), encoding='utf-8')
@@ -290,6 +306,7 @@ def main():
     from . import platforms
     speaker = BargeInSpeaker(read, wake, player=AfplayPlayer() if platforms.IS_MACOS else None)
     assistant = VoiceAssistant(a.workspace, speak=speaker)
+    from .chinese_tutor import echo_claims
     held = None
     if a.dictation_key:
         try:
@@ -326,7 +343,10 @@ def main():
         text = stt_text(audio)
         print('ВЫ:', text, flush=True)
         try:
-            assistant.handle(text)
+            if echo_claims(assistant.router.ws.state, text):
+                assistant.handle_echo(audio)  # drill mode: the recording itself is the answer
+            else:
+                assistant.handle(text)
         except Exception as exc:
             print('voice error:', type(exc).__name__, str(exc)[:200], flush=True)
 

@@ -40,7 +40,8 @@ cal-events {"day": "today"|"tomorrow"} — события календаря м�
 mac-battery {} — заряд батареи; mac-wifi {"on": true|false} — Wi-Fi; mac-dark {"on": true|false} — тёмная тема;
 translate {"text", "lang": "en"|"ru"} — перевести фразу; repeat-last {} — повторить мой последний ответ.
 zh-lesson {} — урок китайского (новые слова); zh-quiz {} — проверь меня по китайскому;
-zh-dialogue {} — начать разговорную практику по-китайски; zh-progress {} — мой прогресс в китайском.'''
+zh-dialogue {} — начать разговорную практику по-китайски; zh-progress {} — мой прогресс в китайском;
+zh-echo {} — тренировка произношения и тонов («потренируем произношение», «проверь мои тоны»).'''
 SYSTEM = ('Ты планировщик ассистента JARVIS. Переведи русскую фразу пользователя в JSON-план. '
           'Отвечай ТОЛЬКО JSON: {"intent":"plan","steps":[{"task":...,"args":{...}}]} или '
           '{"intent":"unknown","reason":"..."}. Используй только задачи из списка. Не выдумывай пути, файлы, '
@@ -89,6 +90,7 @@ EXAMPLES = [
     ('давай позанимаемся китайским языком', {'intent': 'plan', 'steps': [{'task': 'zh-lesson', 'args': {}}]}),
     ('устрой мне проверку по китайскому', {'intent': 'plan', 'steps': [{'task': 'zh-quiz', 'args': {}}]}),
     ('как продвигается мой китайский', {'intent': 'plan', 'steps': [{'task': 'zh-progress', 'args': {}}]}),
+    ('потренируем произношение', {'intent': 'plan', 'steps': [{'task': 'zh-echo', 'args': {}}]}),
 ]
 SCHEMA = {'type': 'object', 'properties': {
     'intent': {'type': 'string', 'enum': ['plan', 'unknown']},
