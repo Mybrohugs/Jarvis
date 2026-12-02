@@ -71,6 +71,9 @@ fi
 # tailscale serve: the phone reaches the gateway over the tailnet
 TS="$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)"
 [ -x "$TS" ] && "$TS" serve --bg --yes "http://127.0.0.1:10790" >/dev/null || true
+# Funnel too: the phone panel also opens over plain internet (iOS allows only one VPN tunnel
+# at a time, so the owner's own VPN and the Tailscale app cannot both be active on the phone)
+[ -x "$TS" ] && "$TS" funnel --bg --yes 10790 >/dev/null || true
 
 echo "JARVIS phone: https://$TAILNET_HOST  (gateway + executor started)"
 echo "A new pairing code is shown in $LOGDIR/gateway.log (only needed for a new phone)."
