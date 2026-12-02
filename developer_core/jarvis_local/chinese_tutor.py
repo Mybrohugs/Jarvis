@@ -1,9 +1,10 @@
-"""Chinese teacher: HSK1 lessons, voice quizzes and LLM dialogue practice.
+"""Chinese teacher: HSK1 lessons, voice quizzes, tone drills and LLM dialogue practice.
 
 State lives in the workspace `state/` directory (JSON, never leaves the Mac):
   chinese_progress.json  — words seen + per-word quiz stats (a tiny spaced-repetition record)
   chinese_quiz.json      — an active quiz (its presence means: the next phrase is an ANSWER)
   chinese_dialogue.json  — dialogue mode flag + short history for the local LLM tutor
+  chinese_echo.json      — an active tone drill (the next recording is the answer, checked by pitch)
 
 Speech markup: hanzi segments are wrapped as [[zh:你好]]; the voice loop plays those
 with the macOS Chinese voice (say -v Tingting) and everything else with the JARVIS voice.
@@ -21,6 +22,7 @@ from .session import Denied
 
 ZH_SEG = re.compile(r'\[\[zh:(.{1,80}?)\]\]')
 PROGRESS, QUIZ, DIALOGUE = 'chinese_progress.json', 'chinese_quiz.json', 'chinese_dialogue.json'
+ECHO = 'chinese_echo.json'
 
 # (hanzi, pinyin with tones, russian, quiz keywords). 12 topics x 5 words = HSK1 core.
 LESSONS = (
@@ -61,7 +63,7 @@ LESSONS = (
     )),
     ('Еда и напитки', (
         ('水', 'shuǐ', 'вода', ('вод',)),
-        ('茶', 'chá', 'чай', ('чай', 'чаю', 'чая')),
+        ('茶', 'chá', 'чай', ('чай', 'чаю', 'чаЯ'.replace('Я','я'))),
         ('饭', 'fàn', 'еда', ('еда', 'еды', 'еду', 'пища')),
         ('米饭', 'mǐ fàn', 'рис', ('рис',)),
         ('面', 'miàn', 'лапша', ('лапш',)),
@@ -118,6 +120,16 @@ TONE = str.maketrans('āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü', 'aaaa
 def plain(pinyin):
     """nǐ hǎo -> ni hao: tone marks off, so the Russian voice does not stumble."""
     return pinyin.translate(TONE)
+
+
+TONE_MARKS = {ch: n for chars, n in (('āēīōūǖ', 1), ('áéíóúǘ', 2), ('ǎěǐǒǔǚ', 3), ('àèìòùǜ', 4))
+              for ch in chars}
+
+
+def tones_of(pinyin):
+    """'duì bu qǐ' -> [4, 0, 3]: the tone number of each syllable (0 = neutral)."""
+    return [next((TONE_MARKS[ch] for ch in syllable if ch in TONE_MARKS), 0)
+            for syllable in pinyin.split()]
 
 
 def display(text):
@@ -240,6 +252,184 @@ def quiz_stop(state):
     return {'status': 'PASS', 'speech': 'Закончили проверку: %d из %d верно.' % (quiz['ok'], len(quiz['words']))}
 
 
+# ---- tone drill: JARVIS voices a word, the user repeats it, the pitch contour is checked ----
+
+TONE_RU = {0: 'нейтральный короткий', 1: 'первый (высокий ровный)', 2: 'второй (восходящий)',
+           3: 'третий (вниз и снова вверх)', 4: 'четвёртый (падающий)'}
+
+
+def _f0_track(x, rate):
+    """Pitch per 30 ms frame (10 ms hop) by autocorrelation over 60..400 Hz, plus a voicing mask."""
+    import numpy as np
+    fl, hop = int(rate * 0.03), int(rate * 0.01)
+    if len(x) < fl:
+        return np.full(0, np.nan), np.zeros(0, dtype=bool)
+    n = 1 + (len(x) - fl) // hop
+    f0 = np.full(n, np.nan)
+    energy = np.zeros(n)
+    lo, hi = int(rate / 400), int(rate / 60)
+    for i in range(n):
+        frame = x[i * hop:i * hop + fl].astype(np.float64)
+        energy[i] = np.sqrt(np.mean(frame * frame))
+        frame = frame - frame.mean()
+        ac = np.correlate(frame, frame, 'full')[fl - 1:]
+        if ac[0] <= 1e-9:
+            continue
+        seg = ac[lo:hi]
+        lag = lo + int(np.argmax(seg))
+        if seg[lag - lo] > 0.35 * ac[0]:
+            f0[i] = rate / lag
+    voiced = (energy > max(0.015, energy.max() * 0.15)) & ~np.isnan(f0)
+    return f0, voiced
+
+
+def _syllables(f0, voiced):
+    """Voiced runs = syllables: gaps under 0.12 s are merged, runs under 80 ms dropped."""
+    import numpy as np
+    idx = np.where(voiced)[0]
+    if not len(idx):
+        return []
+    groups = [[idx[0]]]
+    for k in idx[1:]:
+        if k - groups[-1][-1] <= 12:
+            groups[-1].append(k)
+        else:
+            groups.append([k])
+    return [g for g in groups if len(g) >= 8]
+
+
+def _tone_of(track, center):
+    """One syllable's f0 against the speaker's middle pitch -> tone 1..4 (0 = short neutral)."""
+    import numpy as np
+    if len(track) < 5:
+        return 0
+    st = 12 * np.log2(track / center)  # semitones vs the speaker's middle pitch
+    k = max(2, len(st) // 4)
+    head, tail = float(st[:k].mean()), float(st[-k:].mean())
+    low = int(np.argmin(st))
+    if head - st[low] > 1.2 and st[-1] - st[low] > 0.8 and 0.15 < low / len(st) < 0.75:
+        return 3  # dips down and comes back up
+    if tail - head > 1.2:
+        return 2
+    if head - tail > 1.5:
+        return 4
+    if len(track) < 14 and abs(st.mean()) < 1.0:
+        return 0  # short, flat, near the middle: a neutral syllable
+    return 1 if st.mean() > -0.5 else 3  # high flat = tone 1; low flat = the spoken "half-third"
+
+
+def analyze_tones(audio, rate=16000):
+    """A recorded word (float mono) -> detected tone per syllable; [] = no speech heard."""
+    import numpy as np
+    x = np.asarray(audio, dtype=np.float64).ravel()
+    if len(x) < rate * 0.08:
+        return []
+    f0, voiced = _f0_track(x, rate)
+    if not voiced.any():
+        return []
+    center = float(np.median(f0[voiced]))
+    return [_tone_of(f0[g], center) for g in _syllables(f0, voiced)]
+
+
+def _echo_feedback(word, want, got):
+    """Per-syllable verdicts -> (speech, True/False); (…, None) = not heard, not a mistake."""
+    if not got:
+        return 'Не расслышал — повторите громче: [[zh:%s]].' % word['hanzi'], None
+    syls = plain(word['pinyin']).split()
+    if len(got) != len(want):
+        return ('Слышу слогов: %d, а в слове их %d. Скажите по слогам: %s.' %
+                (len(got), len(want), ' - '.join(syls))), False
+    bad = [(i, w, g) for i, (w, g) in enumerate(zip(want, got))
+           if not (w == g or (w == 0 and g in (0, 1)))]  # a neutral tone: any short flat is fine
+    if not bad:
+        return 'Отлично: все тоны верные!', True
+    parts = ['слог «%s»: нужен %s тон, у вас %s' % (syls[i], TONE_RU[w], TONE_RU[g]) for i, w, g in bad]
+    return 'Почти. ' + '; '.join(parts) + '.', False
+
+
+def echo_active(state):
+    return (Path(state) / ECHO).is_file()
+
+
+def _echo_prompt(e):
+    w = WORDS[e['words'][e['i']]]
+    return 'Повторите: [[zh:%s]], %s — «%s».' % (w['hanzi'], plain(w['pinyin']), w['russian'])
+
+
+def echo_start(state, count=3):
+    """Tone drill: the weakest learned words, one at a time («стоп» ends it)."""
+    p = _progress(state)
+    if len(p['seen']) < 3:
+        raise Denied('Сначала скажите «урок китайского» — выучим первые слова')
+    ranked = sorted(p['seen'], key=lambda i: (p['stats'].get(str(i), {}).get('ok', 0)
+                                              - p['stats'].get(str(i), {}).get('no', 0),
+                                              p['stats'].get(str(i), {}).get('last', 0)))
+    e = {'words': ranked[:count], 'i': 0, 'ok': 0, 'tries': 0}
+    _save(state, ECHO, e)
+    return {'status': 'PASS', 'total': len(e['words']),
+            'speech': 'Тренировка произношения. Скажите «Эй, Джарвис» и повторите слово — я проверю тоны. '
+                      'Чтобы закончить, скажите «стоп». ' + _echo_prompt(e)}
+
+
+def echo_stop(state):
+    e = _load(state, ECHO, None)
+    try:
+        (Path(state) / ECHO).unlink()
+    except OSError:
+        pass
+    if not e:
+        return {'status': 'PASS', 'speech': 'Тренировка произношения и так не активна.'}
+    return {'status': 'PASS', 'ok': e['ok'], 'total': len(e['words']),
+            'speech': 'Тренировка окончена: чисто звучат %d из %d слов.' % (e['ok'], len(e['words']))}
+
+
+def echo_note(state):
+    """A typed phrase while the drill runs (e.g. from the phone): the drill needs the Mac's mic."""
+    return {'status': 'PASS', 'speech': 'Идёт тренировка произношения: повторите слово вслух у компьютера '
+                                        'или скажите «стоп».'}
+
+
+def echo_claims(state, text):
+    """True while the drill is on and the phrase is not a stop word — the RECORDING is the answer."""
+    return echo_active(state) and not STOP_QUIZ.match((text or '').strip().lower().strip(' .!?'))
+
+
+def echo_check(state, audio, rate=16000, analyze=None):
+    """The user's recorded attempt at the current word: compare the tone contour with the model."""
+    e = _load(state, ECHO, None)
+    if not e:
+        raise Denied('Тренировка не активна: скажите «потренируем произношение»')
+    w = WORDS[e['words'][e['i']]]
+    got = (analyze or analyze_tones)(audio, rate)
+    verdict, good = _echo_feedback(w, tones_of(w['pinyin']), got)
+    if good is None:
+        return {'status': 'PASS', 'speech': verdict}
+    p = _progress(state)
+    st = p['stats'].setdefault(str(e['words'][e['i']]), {'ok': 0, 'no': 0, 'last': 0})
+    key = 'pron_ok' if good else 'pron_no'
+    st[key] = st.get(key, 0) + 1
+    st['last'] = time.time()
+    _save(state, PROGRESS, p)
+    e['tries'] = 0 if good else e.get('tries', 0) + 1
+    e['ok'] += 1 if good else 0
+    if good or e['tries'] >= 2:  # two misses: move on, the weak word will return via the ranking
+        e['i'] += 1
+        if e['i'] >= len(e['words']):
+            try:
+                (Path(state) / ECHO).unlink()
+            except OSError:
+                pass
+            return {'status': 'PASS', 'ok': e['ok'], 'total': len(e['words']), 'done': True,
+                    'speech': '%s Тренировка окончена: чисто звучат %d из %d слов.' % (verdict, e['ok'],
+                                                                                       len(e['words']))}
+        more = ('Следующее слово. ' if good else 'Пока оставим его. ') + _echo_prompt(e)
+        _save(state, ECHO, e)
+        return {'status': 'PASS', 'ok': e['ok'], 'done': False, 'speech': '%s %s' % (verdict, more)}
+    _save(state, ECHO, e)
+    return {'status': 'PASS', 'ok': e['ok'], 'done': False,
+            'speech': '%s Послушайте ещё раз и повторите: [[zh:%s]].' % (verdict, w['hanzi'])}
+
+
 DIALOGUE_SYSTEM = (
     'Ты — терпеливый учитель китайского языка для абсолютного новичка (уровень HSK1). '
     'Веди короткий учебный диалог. Отвечай СТРОГО двумя строками:\n'
@@ -312,7 +502,7 @@ STOP_DIALOGUE = re.compile(r'^(?:закончи|заверши)\s*(?:диало�
 
 
 def route(state, text):
-    """The next phrase is a quiz ANSWER or a dialogue line while the mode is active.
+    """The next phrase is a quiz ANSWER, a drill note or a dialogue line while the mode is active.
 
     Returns (task, args) for the router, or None when no Chinese mode is pending —
     the phrase then goes through the normal planner. A stop phrase closes the mode.
@@ -321,6 +511,8 @@ def route(state, text):
     low = t.lower().strip(' .!?')
     if not low:
         return None
+    if (Path(state) / ECHO).is_file():
+        return ('zh-echo', {'action': 'stop'}) if STOP_QUIZ.match(low) else ('zh-echo', {'action': 'note'})
     if (Path(state) / QUIZ).is_file():
         return ('zh-quiz', {'action': 'stop'}) if STOP_QUIZ.match(low) else ('zh-answer', {'text': t[:200]})
     d = _load(state, DIALOGUE, {})
