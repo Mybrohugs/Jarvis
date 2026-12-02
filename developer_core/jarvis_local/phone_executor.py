@@ -36,6 +36,8 @@ ALLOWED = ('media-volume', 'media-mute', 'media-scene',
            'translate', 'repeat-last',  # local model translation; repeat the last answer
            'zh-lesson', 'zh-quiz', 'zh-answer', 'zh-dialogue', 'zh-progress',  # Chinese teacher (local state/LLM)
            'zh-echo',  # tone drill: start/stop/note; the mic check itself runs in the voice loop
+           'money-add', 'money-sum', 'money-list', 'money-remove',  # the user's own expense notes, local JSON
+           'profile-persona',  # named communication style, the user's own setting
            'chat-reply')  # greetings: a fixed reply
 PROFILE_KINDS = ('name', 'hobby', 'like', 'dislike', 'fact')
 
@@ -141,9 +143,27 @@ def validate(auto):
             raise Denied('Bad zh-echo')
         return task, {'action': args.get('action', 'start')}
     if task == 'chat-reply':
-        if set(args) != {'kind'} or args['kind'] not in ('greet', 'how', 'thanks', 'bye'):
+        if set(args) != {'kind'} or args['kind'] not in ('greet', 'how', 'thanks', 'bye', 'stop'):
             raise Denied('Bad chat reply')
         return task, {'kind': args['kind']}
+    if task == 'money-add':
+        if set(args) != {'amount', 'note'} or not isinstance(args['amount'], str) \
+                or not 1 <= len(args['amount']) <= 12 or not isinstance(args['note'], str) \
+                or len(args['note']) > 120:
+            raise Denied('Bad expense')
+        return task, {'amount': args['amount'], 'note': args['note']}
+    if task in ('money-sum', 'money-list'):
+        if set(args) != {'period'} or args['period'] not in ('today', 'yesterday', 'week', 'month', 'all'):
+            raise Denied('Bad money period')
+        return task, {'period': args['period']}
+    if task == 'money-remove':
+        if args:
+            raise Denied('No arguments expected')
+        return task, {}
+    if task == 'profile-persona':
+        if set(args) != {'name'} or args['name'] not in ('default', 'teacher', 'formal'):
+            raise Denied('Bad persona')
+        return task, {'name': args['name']}
     if task == 'profile-remember':
         if set(args) != {'kind', 'text'} or args['kind'] not in PROFILE_KINDS or not isinstance(args['text'], str) \
                 or not 1 <= len(args['text']) <= 200:
@@ -295,7 +315,7 @@ def speech_for(task, result):
         return result.get('summary') or 'Готово.'
     if task == 'media-scene' or task.startswith(('pc-', 'profile-', 'reminder-', 'music', 'home-', 'screen-', 'web-', 'chat-',
                                                   'app-', 'file-open', 'desktop-', 'windows-list', 'mac-', 'list-',
-                                                  'cal-', 'note-', 'translate', 'repeat-', 'zh-',
+                                                  'cal-', 'note-', 'translate', 'repeat-', 'zh-', 'money-',
                                                   'briefing', 'weather-')):
         return result.get('speech') or 'Готово.'
     if result.get('status') != 'PASS':

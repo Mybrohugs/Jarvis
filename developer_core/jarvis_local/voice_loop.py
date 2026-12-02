@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
 import numpy as np
 from .llm_planner import understand_smart
 from .phone_executor import ALLOWED as PHONE_ALLOWED, speech_for, validate
@@ -21,9 +22,13 @@ RATE = 16000
 FRAME = 1280  # 80 ms, what openWakeWord expects
 READ_TASKS = ('status', 'doctor', 'briefing', 'media-status', 'audit', 'phone-queue', 'profile-show',
               'cal-events', 'translate', 'repeat-last', 'mac-battery', 'weather-now',
-              'zh-lesson', 'zh-quiz', 'zh-answer', 'zh-dialogue', 'zh-progress', 'zh-echo')
+              'zh-lesson', 'zh-quiz', 'zh-answer', 'zh-dialogue', 'zh-progress', 'zh-echo',
+              'money-add', 'money-sum', 'money-list', 'money-remove')
 WAKE_THRESHOLD = 0.15  # owner's voice peaks 0.19-0.42, room noise stays <= 0.07; lower = more sensitive
 BARGE_THRESHOLD = 0.45  # interrupting JARVIS mid-reply needs a loud clear wake: his own voice must not trip it
+FOLLOWUP_WINDOW = 10.0  # seconds of listening for a follow-up after each answer
+FOLLOWUP_MAX = 3  # turns without the wake word; then back to "Эй, Джарвис"
+STOP_WORDS = re.compile(r'^(?:стоп|хватит|всё|все|достаточно|отстань|замолчи|молчать|тихо)[.!]?$', re.I)
 
 
 def speech_chunks(text, fetch=None):
@@ -179,7 +184,7 @@ class VoiceAssistant:
             done = [NAMES.get(e.get('task', ''), e.get('task', '')) for e in result.get('entries', [])
                     if e.get('status') == 'PASS' and e.get('task') != 'voice-command'][-6:]
             return 'Последние действия: %s.' % '; '.join(done) if done else 'Журнал пока пуст.'
-        if task in ('cal-events', 'translate', 'repeat-last', 'mac-battery') or task.startswith('zh-'):
+        if task in ('cal-events', 'translate', 'repeat-last', 'mac-battery') or task.startswith(('zh-', 'money-')):
             return result.get('speech', 'Готово.')
         return 'JARVIS на связи, всё работает.'
 
@@ -198,6 +203,14 @@ def record_phrase(stream_read, max_s=8.0, silence_s=0.8, min_s=0.6):
         if quiet >= silence_s and heard >= min_s:
             break
     return np.concatenate(frames)
+
+
+def followup_phrase(stream_read, window_s=FOLLOWUP_WINDOW):
+    """Listen for a follow-up after the answer: real speech within window_s, else None.
+    Same VAD as record_phrase, but a silent window ends the dialogue instead of recording."""
+    audio = record_phrase(stream_read, max_s=window_s, silence_s=window_s, min_s=0.3)
+    peak = float(np.abs(audio.astype(np.float32) / 32768).max()) if len(audio) else 0.0
+    return audio if peak > 0.012 else None
 
 
 class SoundDevicePlayer:
@@ -349,6 +362,26 @@ def main():
                 assistant.handle(text)
         except Exception as exc:
             print('voice error:', type(exc).__name__, str(exc)[:200], flush=True)
+        # Dialogue mode: a follow-up within a few seconds needs no wake word ("стоп"/"хватит" ends it).
+        for _ in range(FOLLOWUP_MAX):
+            extra = followup_phrase(read)
+            wake.reset()
+            if extra is None:
+                break
+            audio = extra.astype(np.float32) / 32768
+            text = stt_text(audio)
+            print('ВЫ (дальше):', text, flush=True)
+            if STOP_WORDS.match(text.strip().lower()) or len(text.strip()) < 2:
+                print('(диалог завершён)' if len(text.strip()) >= 2 else '(только шум)', flush=True)
+                break
+            try:
+                if echo_claims(assistant.router.ws.state, text):
+                    assistant.handle_echo(audio)
+                else:
+                    assistant.handle(text)
+            except Exception as exc:
+                print('voice error:', type(exc).__name__, str(exc)[:200], flush=True)
+                break
 
 
 if __name__ == '__main__':

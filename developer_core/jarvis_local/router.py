@@ -71,6 +71,9 @@ TASKS = {
     'doc-read': 'read', 'doc-find': 'read', 'doc-summary': 'write', 'doc-create': 'write', 'doc-append': 'write',
     'doc-pdf': 'write', 'pdf-merge': 'write', 'pdf-ocr': 'write', 'doc-open': 'write',
     'chat-reply': 'read',  # greetings / thanks: a fixed polite reply, nothing runs or leaves the PC
+    # Money tracking: the user's own notes; local JSON, never any payment
+    'money-add': 'write', 'money-sum': 'read', 'money-list': 'read', 'money-remove': 'write',
+    'profile-persona': 'write',  # named communication style, the user's own setting
 }
 
 
@@ -287,7 +290,8 @@ class UnifiedTaskRouter:
     CHAT = {'greet': 'Здравствуйте, сэр. Чем могу помочь?',
             'how': 'Всё в порядке, сэр, системы работают. Чем займёмся?',
             'thanks': 'Всегда пожалуйста, сэр.',
-            'bye': 'До связи, сэр.'}
+            'bye': 'До связи, сэр.',
+            'stop': 'Хорошо, молчу.'}
 
     def _chat_reply(self, kind):
         if kind not in self.CHAT:
@@ -586,6 +590,52 @@ class UnifiedTaskRouter:
         self.ws.journal.record('list-clear', 'PASS', list=name, removed=n, rollback=[])
         return {'status': 'PASS', 'removed': n,
                 'speech': ('Очистил список %s, было %d.' % (name, n)) if n else 'Список %s и так пуст.' % name}
+
+    # ---- money tracking (the user's own notes, never any payment) ----
+
+    @property
+    def money(self):
+        from .money import Money
+        return Money(self.ws.state)
+
+    def _money_add(self, amount, note=''):
+        self.session.confirm({'task': 'money-add', 'amount': str(amount)[:12]})
+        try:
+            entry = self.money.add(str(amount).replace(',', '.'), note, note)
+        except ValueError as exc:
+            raise Denied(str(exc)) from None
+        self.ws.journal.record('money-add', 'PASS', amount=entry['amount'], category=entry['category'], rollback=[])
+        from .money import speech_add
+        return {'status': 'PASS', 'entry': entry, 'speech': speech_add(entry)}
+
+    def _money_sum(self, period='all'):
+        if period not in ('today', 'yesterday', 'week', 'month', 'all'):
+            raise Denied('Период: сегодня/вчера/неделя/месяц')
+        result = self.money.total(period)
+        from .money import speech_total
+        return {'status': 'PASS', **result, 'speech': speech_total(result)}
+
+    def _money_list(self, period='all'):
+        if period not in ('today', 'yesterday', 'week', 'month', 'all'):
+            raise Denied('Период: сегодня/вчера/неделя/месяц')
+        entries = self.money.last(period)
+        from .money import speech_last
+        return {'status': 'PASS', 'entries': entries, 'period': period,
+                'speech': speech_last(period, entries)}
+
+    def _money_remove(self):
+        self.session.confirm({'task': 'money-remove'})
+        entry = self.money.remove_last()
+        self.ws.journal.record('money-remove', 'PASS', removed=bool(entry), rollback=[])
+        if entry:
+            from .money import _fmt
+            return {'status': 'PASS', 'removed': entry,
+                    'speech': 'Удалил последний расход: %s ₽ — %s.' % (_fmt(entry['amount']), entry['category'])}
+        return {'status': 'PASS', 'removed': None, 'speech': 'Расходов пока нет.'}
+
+    def _profile_persona(self, name):
+        self.session.confirm({'task': 'profile-persona', 'name': name})
+        return self.profile.set_persona(name)
 
     # ---- macOS built-in apps and system ----
 
