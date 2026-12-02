@@ -143,6 +143,29 @@ class DoctorPlatform(unittest.TestCase):
         self.assertIn('не установлен', detail)
         self.assertIsNone(fix)
 
+    def test_tailscale_funnel_is_pass(self):
+        import json
+        from types import SimpleNamespace
+
+        def fake_run(cmd, **kw):
+            if cmd[1] == 'status':
+                return SimpleNamespace(stdout=json.dumps({'BackendState': 'Running', 'Peer': {}}))
+            return SimpleNamespace(stdout='https://x.ts.net (Funnel on)\n|-- / proxy http://127.0.0.1:10790')
+
+        status, detail, fix = Doctor(object(), run=fake_run).tailscale()
+        self.assertEqual(status, 'PASS')  # Funnel is the designed iPhone path, not a defect
+        self.assertIn('Funnel', detail)
+        self.assertIsNone(fix)
+
+    def test_tailscale_probe_failure_is_warn_not_fail(self):
+        def bad_run(cmd, **kw):
+            raise OSError('no such process')
+
+        status, detail, fix = Doctor(object(), run=bad_run).tailscale()
+        self.assertEqual(status, 'WARN')  # a broken probe must not cry for attention
+        self.assertIn('не удалось', detail)
+        self.assertIsNone(fix)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -88,11 +88,21 @@ class Doctor:
         return 'FAIL', 'исполнитель команд телефона не отвечает', 'запустите ' + START
 
     def tailscale(self):
-        p = self.run([TAILSCALE, 'status', '--json'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                     encoding='utf-8', errors='replace', timeout=10)
-        data = json.loads(p.stdout or '{}')
+        try:
+            p = self.run([TAILSCALE, 'status', '--json'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         encoding='utf-8', errors='replace', timeout=10)
+            data = json.loads(p.stdout or '{}')
+        except Exception:
+            return 'WARN', 'Tailscale: не удалось проверить статус', None
         if data.get('BackendState') != 'Running':
             return 'FAIL', 'Tailscale: ' + str(data.get('BackendState')), 'откройте Tailscale и войдите'
+        try:
+            s = self.run([TAILSCALE, 'serve', 'status'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         encoding='utf-8', errors='replace', timeout=10)
+            if 'Funnel on' in (s.stdout or ''):  # the phone panel opens over plain internet by design
+                return 'PASS', 'Tailscale: работает, панель доступна через Funnel', None
+        except Exception:
+            pass
         peers = [v for v in (data.get('Peer') or {}).values() if v.get('OS') == 'iOS']
         online = any(v.get('Online') for v in peers)
         return ('PASS' if online else 'WARN'), 'Tailscale: работает, iPhone %s' % ('в сети' if online else 'не в сети'), None
