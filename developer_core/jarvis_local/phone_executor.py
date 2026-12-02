@@ -33,6 +33,7 @@ ALLOWED = ('media-volume', 'media-mute', 'media-scene',
            'cal-events', 'note-create',  # Calendar.app read / Notes.app create (macOS)
            'mac-battery', 'mac-wifi', 'mac-dark',  # this Mac: battery read, Wi-Fi, appearance
            'translate', 'repeat-last',  # local model translation; repeat the last answer
+           'zh-lesson', 'zh-quiz', 'zh-answer', 'zh-dialogue', 'zh-progress',  # Chinese teacher (local state/LLM)
            'chat-reply')  # greetings: a fixed reply
 PROFILE_KINDS = ('name', 'hobby', 'like', 'dislike', 'fact')
 
@@ -108,6 +109,27 @@ def validate(auto):
                 or not 1 <= len(args['text']) <= 300 or args['lang'] not in ('en', 'ru'):
             raise Denied('Bad translate command')
         return task, {'text': args['text'], 'lang': args['lang']}
+    if task == 'zh-lesson':
+        if set(args) - {'count'} or ('count' in args and
+                                     (type(args['count']) is not int or not 1 <= args['count'] <= 10)):
+            raise Denied('Bad zh-lesson')
+        return task, {'count': args.get('count', 5)}
+    if task == 'zh-quiz':
+        if set(args) - {'action'} or args.get('action', 'start') not in ('start', 'stop'):
+            raise Denied('Bad zh-quiz')
+        return task, {'action': args.get('action', 'start')}
+    if task == 'zh-answer':
+        if set(args) != {'text'} or not isinstance(args['text'], str) or not 1 <= len(args['text']) <= 200:
+            raise Denied('Bad zh-answer')
+        return task, {'text': args['text']}
+    if task == 'zh-dialogue':
+        if set(args) - {'text'} or not isinstance(args.get('text', ''), str) or len(args.get('text', '')) > 300:
+            raise Denied('Bad zh-dialogue')
+        return task, {'text': args.get('text', '')}
+    if task == 'zh-progress':
+        if args:
+            raise Denied('No arguments expected')
+        return task, {}
     if task == 'chat-reply':
         if set(args) != {'kind'} or args['kind'] not in ('greet', 'how', 'thanks', 'bye'):
             raise Denied('Bad chat reply')
@@ -261,7 +283,7 @@ def speech_for(task, result):
     after = result.get('after') or {}
     if task == 'media-scene' or task.startswith(('pc-', 'profile-', 'reminder-', 'music', 'home-', 'screen-', 'web-', 'chat-',
                                                   'app-', 'file-open', 'desktop-', 'windows-list', 'mac-', 'list-',
-                                                  'cal-', 'note-', 'translate', 'repeat-',
+                                                  'cal-', 'note-', 'translate', 'repeat-', 'zh-',
                                                   'briefing')):
         return result.get('speech') or 'Готово.'
     if result.get('status') != 'PASS':
@@ -281,6 +303,17 @@ class PhoneExecutor:
 
     def interpret(self, item):
         """Feature 6 for the phone: plan free speech; run it only if EVERY step is allowlisted."""
+        from .chinese_tutor import display, route as zh_route
+        zh = zh_route(self.router.ws.state, item['text'])  # an active quiz/dialogue claims the next phrase
+        if zh:
+            try:
+                task, args = validate({'task': zh[0], 'args': zh[1]})
+                text = display(speech_for(task, self.router.dispatch(task, **args)))
+            except (Denied, OSError, ValueError) as exc:
+                text = 'Не получилось: ' + str(exc)[:120]
+            self._remember(text)
+            self.queue.close(item['id'], 'done', text, origin='phone-executor')
+            return
         from .llm_planner import understand_smart
         plan = understand_smart(item['text'], **({'chat': self.chat} if self.chat else {}))
         if plan['intent'] != 'plan':
@@ -299,7 +332,7 @@ class PhoneExecutor:
         try:
             for task, args in checked:
                 speech.append(speech_for(task, self.router.dispatch(task, **self.capped(task, args))))
-            text = self.personal(item['text'], [label(t, a) for t, a in checked], ' '.join(speech))
+            text = display(self.personal(item['text'], [label(t, a) for t, a in checked], ' '.join(speech)))
             self._remember(text)
             self.queue.close(item['id'], 'done', text, origin='phone-executor')
         except (Denied, OSError, ValueError) as exc:

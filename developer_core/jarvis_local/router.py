@@ -61,6 +61,8 @@ TASKS = {
     'cal-events': 'read', 'note-create': 'write', 'mac-battery': 'read', 'mac-wifi': 'write', 'mac-dark': 'write',
     'translate': 'read',  # local Ollama model, the text never leaves the Mac
     'repeat-last': 'read',  # the last spoken answer, from local state
+    # Chinese teacher: lessons/quiz/dialogue; progress and quiz state are internal, the LLM is local
+    'zh-lesson': 'read', 'zh-quiz': 'read', 'zh-answer': 'read', 'zh-dialogue': 'read', 'zh-progress': 'read',
     # Excel: the owner's real tables (Documents/Desktop/Downloads); edits keep a backup and roll back
     'excel-summary': 'read', 'excel-column': 'read', 'excel-find': 'read',
     'excel-create': 'write', 'excel-append': 'write', 'excel-open': 'write',
@@ -638,6 +640,33 @@ class UnifiedTaskRouter:
         except (OSError, ValueError):
             text = ''
         return {'status': 'PASS', 'speech': text or 'Пока нечего повторять.'}
+
+    # ---- Chinese teacher (lessons / quiz / dialogue / progress) ----
+
+    def _zh(self, task, fn):
+        from . import chinese_tutor
+        result = fn(chinese_tutor)
+        self.ws.journal.record(task, 'PASS', **{k: result[k] for k in ('lesson', 'topic', 'ok', 'total', 'learned')
+                                                if k in result}, rollback=[])
+        return result
+
+    def _zh_lesson(self, count=5):
+        return self._zh('zh-lesson', lambda ct: ct.lesson(self.ws.state, count))
+
+    def _zh_quiz(self, action='start'):
+        return self._zh('zh-quiz', lambda ct: ct.quiz_stop(self.ws.state) if action == 'stop'
+                        else ct.quiz_start(self.ws.state))
+
+    def _zh_answer(self, text):
+        return self._zh('zh-answer', lambda ct: ct.quiz_answer(self.ws.state, text))
+
+    def _zh_dialogue(self, text=''):
+        chat = getattr(self, 'zh_chat', None)  # tests inject a fake LLM
+        return self._zh('zh-dialogue', lambda ct: ct.dialogue(self.ws.state, text, chat=chat))
+
+    def _zh_progress(self):
+        return self._zh('zh-progress', lambda ct: ct.progress(self.ws.state))
+
 
 
     @property

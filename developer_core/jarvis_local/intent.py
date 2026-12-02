@@ -567,6 +567,36 @@ def repeat_plan(text):
     return []
 
 
+def chinese_plan(text):
+    """Chinese teacher phrases: lesson, quiz, dialogue practice, progress.
+
+    Runs before the lists/media rules; while a quiz or dialogue is ACTIVE the next phrase
+    is routed by chinese_tutor.route() and never reaches this planner."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'урок\s+китайск\w*|новый\s+урок|давай\s+урок\s+китайск\w*|'
+                    r'(?:давай\s+)?(?:учим|займ[её]мся|начн[её]м|позанимаемся)\s+китайск\w*(?:\s+язык)?|'
+                    r'(?:хочу\s+)?(?:учить|выучить)\s+китайск\w*(?:\s+язык)?|'
+                    r'слова\s+дня\s+по\s+китайск\w*|новые\s+слова\s+китайск\w*', low):
+        return [_step('zh-lesson')]
+    if re.fullmatch(r'(?:проверь|протестируй)\s+меня(?:\s+по\s+китайск\w+)?|'
+                    r'(?:квиз|тест|викторин\w+)\s+по\s+китайск\w*|китайск\w+\s+(?:квиз|тест|викторин\w+)|'
+                    r'устрой\s+(?:мне\s+)?(?:квиз|тест|проверк\w+)(?:\s+по\s+китайск\w+)?', low):
+        return [_step('zh-quiz')]
+    if re.fullmatch(r'(?:закончи|заверши|хватит)\s+(?:квиз|тест|викторин\w+|урок)', low):
+        return [_step('zh-quiz', action='stop')]
+    if re.fullmatch(r'(?:давай\s+)?(?:поговорим|поболтаем|пообщаемся)\s+по-?китайски|'
+                    r'(?:начн[её]м\s+)?диалог\s+по-?китайски|разговорн\w+\s+практик\w*(?:\s+китайск\w+)?|'
+                    r'практика\s+китайск\w+', low):
+        return [_step('zh-dialogue', text='')]
+    if re.fullmatch(r'(?:закончи|заверши)\s+(?:диалог|разговор|практик\w+)|хватит\s+(?:по-?китайски|китайск\w+)', low):
+        return [_step('zh-dialogue', text='stop')]
+    if re.fullmatch(r'(?:какой\s+у меня\s+)?прогресс\s+(?:по\s+|в\s+)?китайск\w*|'
+                    r'как\s+у\s+меня\s+(?:дела\s+)?с\s+китайск\w*|'
+                    r'сколько\s+(?:китайских\s+)?слов\s+я\s+(?:уже\s+)?выучил\w*', low):
+        return [_step('zh-progress')]
+    return []
+
+
 HOME_WORDS = r'свет|ламп|люстр|торшер|подсветк|светильник|розетк|\bбра\b'
 
 
@@ -742,7 +772,7 @@ def understand(text):
     if rest != text and rest.strip():
         text = rest
     steps = reminder_plan(text) or briefing_plan(text) or calendar_plan(text) or notes_plan(text) or \
-        lists_plan(text) or mac_plan(text) or \
+        chinese_plan(text) or lists_plan(text) or mac_plan(text) or \
         music_plan(text) or home_plan(text) or web_plan(text) or browser_plan(text) or \
         docs_merge_plan(text) or apps_plan(text)
     if steps:
@@ -858,6 +888,9 @@ NAMES = {'status': 'показать статус', 'audit': 'показать �
          'mac-battery': 'заряд батареи', 'mac-wifi': 'включить/выключить Wi-Fi',
          'mac-dark': 'тёмная/светлая тема', 'translate': 'перевести фразу',
          'repeat-last': 'повторить последний ответ',
+         'zh-lesson': 'урок китайского', 'zh-quiz': 'проверка по китайскому',
+         'zh-answer': 'ответ на вопрос проверки', 'zh-dialogue': 'разговорная практика китайского',
+         'zh-progress': 'прогресс в китайском',
          'web-search': 'найти ссылки в интернете', 'web-open': 'открыть сайт в браузере',
          'web-open-result': 'открыть ссылку из найденного', 'web-site-search': 'искать на сайте в браузере',
          'web-download': 'скачать файл в Загрузки (с отменой)', 'web-save': 'сохранить ответ в Документы (с отменой)'}
