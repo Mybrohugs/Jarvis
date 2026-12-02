@@ -121,8 +121,10 @@ class Doctor:
         if keys is None:
             from .claude_writer import keys as claude_keys
             from .gemini_voice import KeyStore
+            from .llm_planner import _deepseek_keys as deepseek_keys
             from .slide_images import pexels_keys
             keys = {'Gemini (голос)': KeyStore().configured(), 'Claude (выступления)': claude_keys().configured(),
+                    'DeepSeek (резервный мозг)': deepseek_keys().configured(),
                     'Pexels (фото для слайдов)': pexels_keys().configured()}
         missing = [k for k, ok in keys.items() if not ok]
         return ('PASS' if not missing else 'WARN'), ('ключи: все на месте' if not missing else

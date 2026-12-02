@@ -96,15 +96,16 @@ class GeminiBackend(unittest.TestCase):
 
     def test_auto_chain_gemini_then_ollama_fallback(self):
         def no_key(m):
-            raise Denied('Gemini key is not configured: run set-key')
-        old_g, old_o = lp._gemini, lp._ollama
+            raise Denied('key is not configured: run set-key')
+        old_g, old_d, old_o = lp._gemini, lp._deepseek, lp._ollama
         lp._gemini = no_key
+        lp._deepseek = no_key
         lp._ollama = reply({'intent': 'plan', 'steps': [{'task': 'media-mute', 'args': {'on': True}}]})
         try:
             plan = lp.understand_smart('выруби звук на минутку')  # not a rules phrase
             self.assertEqual((plan['source'], plan['steps'][0]['task']), ('llm', 'media-mute'))
         finally:
-            lp._gemini, lp._ollama = old_g, old_o
+            lp._gemini, lp._deepseek, lp._ollama = old_g, old_d, old_o
 
     def test_auto_chain_marks_gemini_as_source(self):
         old_g = lp._gemini
@@ -114,6 +115,18 @@ class GeminiBackend(unittest.TestCase):
             self.assertEqual(plan['source'], 'llm-gemini')
         finally:
             lp._gemini = old_g
+
+    def test_auto_chain_deepseek_when_gemini_is_down(self):
+        def quota_over(m):
+            raise Denied('Gemini HTTP 429 quota')
+        old_g, old_d = lp._gemini, lp._deepseek
+        lp._gemini = quota_over
+        lp._deepseek = reply({'intent': 'plan', 'steps': [{'task': 'media-mute', 'args': {'on': True}}]})
+        try:
+            plan = lp.understand_smart('выруби звук на минутку')
+            self.assertEqual((plan['source'], plan['steps'][0]['task']), ('llm-deepseek', 'media-mute'))
+        finally:
+            lp._gemini, lp._deepseek = old_g, old_d
 
 
 if __name__ == '__main__':

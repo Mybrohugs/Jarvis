@@ -1,8 +1,8 @@
 """Feature 6: free Russian speech -> the same validated plan JSON, via an LLM.
 
 Rules (intent.py) go first; an LLM is used only when they do not understand the phrase.
-Brain order: Gemini API (smarter, free tier; the phrase text leaves the Mac) -> local Ollama
-(offline fallback, nothing leaves the Mac). understand_smart(chat=...) forces one backend (tests).
+Brain order: Gemini API (smarter, free tier) -> DeepSeek API (paid backup, both leave the Mac) ->
+local Ollama (offline fallback, nothing leaves the Mac). understand_smart(chat=...) forces one backend (tests).
 CaMeL-lite guards:
   * the model sees ONLY the user's own words (never document/web/screen content);
   * validate_plan(): only known tasks, 1..8 steps;
@@ -183,6 +183,46 @@ def _gemini(messages, timeout=60, post=None, key=None):
     raise last or OSError('Gemini: no model answered')
 
 
+DEEPSEEK_HOST = 'api.deepseek.com'
+DEEPSEEK_MODEL = 'deepseek-chat'
+
+
+def _deepseek_keys():
+    from .gemini_voice import ROOT, KeyStore
+    return KeyStore(ROOT, name='deepseek-key', label='JARVIS DeepSeek DEV', service='DeepSeek')
+
+
+def _deepseek(messages, timeout=60, key=None):
+    """OpenAI-compatible paid backup: DeepSeek chat completions. The phrase text leaves the Mac."""
+    if key is None:
+        key = _deepseek_keys().load()  # Denied when not configured -> the chain falls through to Ollama
+    conn = http.client.HTTPSConnection(DEEPSEEK_HOST, timeout=timeout)
+    try:
+        body = {'model': DEEPSEEK_MODEL, 'messages': messages, 'temperature': 0, 'stream': False,
+                'response_format': {'type': 'json_object'}}
+        conn.request('POST', '/v1/chat/completions',
+                     body=json.dumps(body, ensure_ascii=False).encode('utf-8'),
+                     headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})
+        r = conn.getresponse()
+        raw = r.read(4_000_001)
+        if r.status != 200:
+            try:
+                msg = json.loads(raw).get('error', {}).get('message', '')
+            except ValueError:
+                msg = ''
+            raise Denied('DeepSeek HTTP %d %s' % (r.status, msg[:160].replace(key, '***')))
+        text = (json.loads(raw).get('choices') or [{}])[0].get('message', {}).get('content', '').strip()
+        if not text:
+            raise OSError('DeepSeek: empty answer')
+        return text
+    except (OSError, http.client.HTTPException) as exc:
+        if isinstance(exc, OSError) and 'empty answer' in str(exc):
+            raise
+        raise Denied('DeepSeek unreachable: ' + type(exc).__name__) from None
+    finally:
+        conn.close()
+
+
 def _norm(s):
     s = re.sub(r'[«»"“”„]', '', s.lower().replace('ё', 'е'))
     return re.sub(r'\s+', ' ', s).strip()
@@ -273,10 +313,16 @@ def understand_smart(phrase, chat=None):
         return plan
     if chat is not None:
         return _safe_llm(phrase, chat, plan)
-    try:
-        plan = llm_plan(phrase, chat=_gemini)
-        plan['source'] = 'llm-gemini'
-        return plan
-    except (OSError, ValueError, KeyError, json.JSONDecodeError, Denied):
-        pass  # no key, offline or quota used up: the local model takes over
+    for backend, source in ((_gemini, 'llm-gemini'), (_deepseek, 'llm-deepseek')):
+        try:
+            plan = llm_plan(phrase, chat=backend)
+            plan['source'] = source
+            return plan
+        except (OSError, ValueError, KeyError, json.JSONDecodeError, Denied):
+            continue  # no key, offline or quota used up: the next backend takes over
     return _safe_llm(phrase, _ollama, plan)
+
+
+if __name__ == '__main__':
+    import getpass
+    print(json.dumps(_deepseek_keys().save(getpass.getpass('DeepSeek API key (input hidden): '))))
