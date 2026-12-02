@@ -1,6 +1,8 @@
-"""Feature 6: free Russian speech -> the same validated plan JSON, via a local LLM (Ollama).
+"""Feature 6: free Russian speech -> the same validated plan JSON, via an LLM.
 
-Rules (intent.py) go first; the LLM is used only when they do not understand the phrase.
+Rules (intent.py) go first; an LLM is used only when they do not understand the phrase.
+Brain order: Gemini API (smarter, free tier; the phrase text leaves the Mac) -> local Ollama
+(offline fallback, nothing leaves the Mac). understand_smart(chat=...) forces one backend (tests).
 CaMeL-lite guards:
   * the model sees ONLY the user's own words (never document/web/screen content);
   * validate_plan(): only known tasks, 1..8 steps;
@@ -13,6 +15,7 @@ import http.client
 import json
 import re
 from .intent import DANGEROUS, QUOTED, UNSUPPORTED, understand, validate_plan
+from .session import Denied
 
 MODEL = 'qwen3:8b'
 TASK_HELP = '''Доступные задачи (task и args):
@@ -125,6 +128,61 @@ def _ollama(messages, model=MODEL, timeout=60):
         c.close()
 
 
+GEMINI_MODELS = ('gemini-3.8-flash', 'gemini-3.5-flash')  # a used-up quota on the first moves to the next
+
+
+def _gemini_post(path, body, key, timeout):
+    """POST to the Gemini API. The planner's prompt (system + examples) needs 60 s, unlike the TTS's 20."""
+    conn = http.client.HTTPSConnection('generativelanguage.googleapis.com', timeout=timeout)
+    try:
+        conn.request('POST', path, body=json.dumps(body).encode('utf-8'),
+                     headers={'Content-Type': 'application/json', 'x-goog-api-key': key})
+        r = conn.getresponse()
+        raw = r.read(4_000_001)
+        if r.status != 200:
+            try:
+                msg = json.loads(raw).get('error', {}).get('message', '')
+            except ValueError:
+                msg = ''
+            raise Denied('Gemini HTTP %d %s' % (r.status, msg[:160].replace(key, '***')))
+        return json.loads(raw)
+    except (OSError, http.client.HTTPException) as exc:
+        raise Denied('Gemini unreachable: ' + type(exc).__name__) from None
+    finally:
+        conn.close()
+
+
+def _gemini(messages, timeout=60, post=None, key=None):
+    """Same chat contract as _ollama, through the Gemini API (free tier). The phrase text leaves the Mac."""
+    if key is None:
+        from .gemini_voice import KeyStore
+        key = KeyStore().load()  # Denied when not configured -> understand_smart falls back to Ollama
+    if post is None:
+        post = lambda path, body, k: _gemini_post(path, body, k, timeout)  # noqa: E731
+    system = '\n'.join(m['content'] for m in messages if m['role'] == 'system')
+    contents = [{'role': 'model' if m['role'] == 'assistant' else 'user', 'parts': [{'text': m['content']}]}
+                for m in messages if m['role'] != 'system']
+    body = {'contents': contents,
+            'generationConfig': {'temperature': 0, 'responseMimeType': 'application/json'}}
+    if system:
+        body['systemInstruction'] = {'parts': [{'text': system}]}
+    last = None
+    for model in GEMINI_MODELS:
+        try:
+            data = post('/v1beta/models/%s:generateContent' % model, body, key)
+        except Denied as exc:
+            last = exc
+            if 'unreachable' in str(exc):
+                raise  # offline: the next model would be just as unreachable
+            continue  # quota / unknown model: try the next one
+        parts = (data.get('candidates') or [{}])[0].get('content', {}).get('parts') or []
+        text = ''.join(p.get('text', '') for p in parts if isinstance(p, dict)).strip()
+        if not text:
+            raise OSError('Gemini: empty answer')
+        return text
+    raise last or OSError('Gemini: no model answered')
+
+
 def _norm(s):
     s = re.sub(r'[«»"“”„]', '', s.lower().replace('ё', 'е'))
     return re.sub(r'\s+', ' ', s).strip()
@@ -197,13 +255,28 @@ def llm_plan(phrase, chat=_ollama):
     return plan
 
 
-def understand_smart(phrase, chat=_ollama):
-    """Rules first (fast, exact); LLM only for phrases the rules do not understand. Refusals stay refusals."""
+def _safe_llm(phrase, chat, plan):
+    """One LLM backend call with graceful degradation; plan is the rules-stage answer for the reason text."""
+    try:
+        return llm_plan(phrase, chat)
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        return {'intent': 'unknown', 'steps': [],
+                'reason': plan.get('reason', '') + ' (LLM недоступна: %s)' % type(exc).__name__}
+
+
+def understand_smart(phrase, chat=None):
+    """Rules first (fast, exact); then Gemini, with the local Ollama model as the offline fallback.
+    Refusals stay refusals. An explicit chat= forces a single backend (tests inject a fake LLM)."""
     plan = understand(phrase)
     if plan['intent'] in ('plan', 'refused'):
         plan.setdefault('source', 'rules')
         return plan
+    if chat is not None:
+        return _safe_llm(phrase, chat, plan)
     try:
-        return llm_plan(phrase, chat)
-    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
-        return {'intent': 'unknown', 'steps': [], 'reason': plan.get('reason', '') + ' (LLM недоступна: %s)' % type(exc).__name__}
+        plan = llm_plan(phrase, chat=_gemini)
+        plan['source'] = 'llm-gemini'
+        return plan
+    except (OSError, ValueError, KeyError, json.JSONDecodeError, Denied):
+        pass  # no key, offline or quota used up: the local model takes over
+    return _safe_llm(phrase, _ollama, plan)
