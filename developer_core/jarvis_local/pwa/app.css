@@ -85,7 +85,7 @@ button.danger { color: var(--bad); border-color: rgba(255, 93, 108, .35); margin
 .check input:checked::after { transform: translateX(18px); background: var(--cyan); box-shadow: 0 0 8px var(--cyan); }
 
 /* ---------- tabs ---------- */
-nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; margin-bottom: 4px; }
+nav { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; margin-bottom: 4px; }
 .tab { font: 600 11px var(--hud); letter-spacing: .14em; text-transform: uppercase; padding: 10px 2px; color: var(--muted);
   border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
 .tab.on { color: var(--cyan2); border-bottom: 2px solid var(--cyan); text-shadow: 0 0 10px rgba(79, 216, 255, .7); }
@@ -132,6 +132,17 @@ nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; margin-bot
 .readout.tl { top: 0; left: 0; } .readout.tr { top: 0; right: 0; text-align: right; }
 .readout.bl { bottom: 0; left: 0; } .readout.br { bottom: 0; right: 0; text-align: right; }
 .label { text-align: center; color: var(--cyan); margin: 6px 0 4px; min-height: 1.2em; }
+
+/* live Mac dials under the state label */
+.macstat { text-align: center; margin: 0 0 4px; min-height: 14px; font-size: 10px; letter-spacing: .1em;
+  color: var(--muted); text-transform: none; }
+.macstat:empty { min-height: 0; }
+.macstat b { color: var(--cyan2); font-weight: 600; }
+
+/* dialogue tab: question + answer bubbles */
+.list.dialogue li { padding-right: 14px; }
+.list.dialogue .q { font: 600 15px var(--hud); color: var(--cyan2); }
+.list.dialogue .a { margin-top: 3px; white-space: pre-wrap; color: var(--text); font-size: 14.5px; }
 
 .reply { text-align: center; font: 500 20px/1.35 var(--hud); margin: 8px 0 12px; overflow-wrap: anywhere;
   color: var(--cyan2); text-shadow: 0 0 16px rgba(79, 216, 255, .3); }
