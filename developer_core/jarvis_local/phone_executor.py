@@ -326,6 +326,9 @@ class PhoneExecutor:
         from .llm_planner import understand_smart
         plan = understand_smart(item['text'], **({'chat': self.chat} if self.chat else {}))
         if plan['intent'] != 'plan':
+            if plan['intent'] == 'unknown':
+                from . import missed
+                missed.record(self.router.ws, item['text'], plan)  # weekly self-review reads these
             self.queue.note(item['id'], 'Не понял команду. Запрос оставлен в очереди для компьютера.'
                             if plan['intent'] == 'unknown' else 'Это нельзя: ' + plan.get('reason', '')[:120])
             return
