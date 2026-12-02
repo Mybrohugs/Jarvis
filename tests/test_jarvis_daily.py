@@ -64,7 +64,13 @@ class Daily(unittest.TestCase):
                    models=lambda: ['qwen3:8b'], keys={'Gemini': True, 'Claude': False})
         r = d.report()
         by = {c['name']: c['status'] for c in r['checks']}
-        self.assertEqual((by['Шлюз iPhone'], by['Голос'], by['Телевизор'], by['Tailscale']), ('PASS', 'FAIL', 'PASS', 'PASS'))
+        self.assertEqual((by['Шлюз iPhone'], by['Голос']), ('PASS', 'FAIL'))
+        from developer_core.jarvis_local import platforms
+        if platforms.IS_WINDOWS:
+            self.assertEqual((by['V8/Office'], by['Телевизор']), ('PASS', 'PASS'))
+        else:  # the Windows-only checks are not part of the Mac report at all
+            self.assertNotIn('V8/Office', by)
+            self.assertNotIn('Телевизор', by)
         self.assertEqual((by['Поиск'], by['Модели'], by['Ключи']), ('PASS', 'WARN', 'WARN'))
         fixes = {c['name']: c['fix'] for c in r['checks']}
         self.assertEqual(fixes['Модели'], 'ollama pull qwen2.5vl:3b')

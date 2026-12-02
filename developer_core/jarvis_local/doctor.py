@@ -222,15 +222,18 @@ class Doctor:
         return 'WARN', 'не отвечает: ' + ', '.join(down), 'запустите Docker Desktop'
 
     def report(self):
-        checks = [self._check('V8/Office', self.v8), self._check('Журнал', self.journal),
-                  self._check('Телевизор', self.tv), self._check('Шлюз iPhone', self.service(10790, 'шлюз iPhone')),
-                  self._check('Голос', self.service(10791, 'голосовой сервер')),
-                  self._check('Исполнитель', self.executor), self._check('Tailscale', self.tailscale),
-                  self._check('Диск', self.disk), self._check('Уведомления', self.push),
-                  self._check('Поиск', self.search), self._check('Модели', self.local_models),
-                  self._check('Ключи', self.cloud_keys), self._check('Умный дом', self.smart_home),
-                  self._check('Распознавание речи', self.speech_recognition),
-                  self._check('Документы', self.office_tools), self._check('Веб-приложения', self.web_apps)]
+        checks = []
+        if platforms.IS_WINDOWS:  # the V9 bridge and the Sony TV are parts of the Windows tree only
+            checks += [self._check('V8/Office', self.v8), self._check('Телевизор', self.tv)]
+        checks += [self._check('Журнал', self.journal),
+                   self._check('Шлюз iPhone', self.service(10790, 'шлюз iPhone')),
+                   self._check('Голос', self.service(10791, 'голосовой сервер')),
+                   self._check('Исполнитель', self.executor), self._check('Tailscale', self.tailscale),
+                   self._check('Диск', self.disk), self._check('Уведомления', self.push),
+                   self._check('Поиск', self.search), self._check('Модели', self.local_models),
+                   self._check('Ключи', self.cloud_keys), self._check('Умный дом', self.smart_home),
+                   self._check('Распознавание речи', self.speech_recognition),
+                   self._check('Документы', self.office_tools), self._check('Веб-приложения', self.web_apps)]
         fails = [c for c in checks if c['status'] == 'FAIL']
         warns = [c for c in checks if c['status'] == 'WARN']
         if not fails and not warns:
