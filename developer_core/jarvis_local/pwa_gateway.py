@@ -25,6 +25,7 @@ from pathlib import Path
 import re
 import uuid
 from .outbox import take_outbox
+from . import mac_status
 from . import phone_inbox
 from .push import Push
 from .workspace import Workspace
@@ -351,6 +352,46 @@ def plural(n, one, few, many):
     return few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many
 
 
+class DialogueHistory:
+    """Append-only JSONL of phone conversations: {utc, q, a}. Powers the «Диалог» tab."""
+
+    def __init__(self, ws, keep=100):
+        self.path = ws.state / 'dialogue_history.jsonl'
+        self.keep = keep
+
+    _lock = threading.Lock()
+
+    def add(self, question, answer):
+        q, a = str(question).strip()[:MAX_REQUEST], str(answer).strip()[:1000]
+        if not q or not a:
+            return
+        event = {'utc': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'q': q, 'a': a}
+        with self._lock:
+            try:
+                with self.path.open('a', encoding='utf-8') as f:
+                    f.write(json.dumps(event, ensure_ascii=False) + '\n')
+                if self.path.stat().st_size > 200_000:  # bound the file: keep the newest events
+                    lines = self.path.read_text(encoding='utf-8').splitlines()[-self.keep:]
+                    self.path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            except OSError:
+                pass  # history must never break a reply
+
+    def items(self, last=30):
+        try:
+            lines = self.path.read_text(encoding='utf-8').splitlines()
+        except OSError:
+            return []
+        out = []
+        for line in lines[-last:]:
+            try:
+                e = json.loads(line)
+                if isinstance(e.get('q'), str) and isinstance(e.get('a'), str):
+                    out.append({'utc': e.get('utc', ''), 'q': e['q'], 'a': e['a']})
+            except json.JSONDecodeError:
+                continue
+        return out[::-1]  # newest first
+
+
 from . import platforms as _platforms
 
 ACCESS_LOG = _platforms.data_dir() / 'gateway.log'  # %LOCALAPPDATA%\JARVIS or ~/Library/Application Support/JARVIS
@@ -423,6 +464,7 @@ def build(workspace, token, port=0, allow_hosts=(), speech=fetch_speech, say_wai
     devices = Devices(ws)
     pairing = Pairing()
     push = Push(ws)
+    history = DialogueHistory(ws)
     listen = listen or Listener()
     for host in allow_hosts:
         if not re.fullmatch(r'[a-z0-9.-]{1,253}', host):
@@ -540,6 +582,10 @@ def build(workspace, token, port=0, allow_hosts=(), speech=fetch_speech, say_wai
                 return self.send(200, {'status': 'PASS', 'entries': entries[::-1]})
             if path == '/api/queue':
                 return self.send(200, {'status': 'PASS', 'items': queue.items()[-30:][::-1]})
+            if path == '/api/history':
+                return self.send(200, {'status': 'PASS', 'items': history.items()})
+            if path == '/api/mac-status':
+                return self.send(200, mac_status.status(ws))
             if path.startswith('/api/file/'):
                 got = take_outbox(ws.state, path[len('/api/file/'):])
                 if got is None:
@@ -655,7 +701,9 @@ def build(workspace, token, port=0, allow_hosts=(), speech=fetch_speech, say_wai
                 if self.path == '/api/say':
                     if not isinstance(text, str) or not text.strip():
                         raise ValueError('text required')
-                    return self.send(200, {'status': 'PASS', **station_reply(text, ws, queue, wait=say_wait)})
+                    reply = station_reply(text, ws, queue, wait=say_wait)
+                    history.add(text, reply.get('speech'))
+                    return self.send(200, {'status': 'PASS', **reply})
                 result = queue.add(text)
             except (ValueError, AttributeError) as exc:
                 return self.send(400, {'error': str(exc)[:200]})
