@@ -82,15 +82,20 @@ class Daily(unittest.TestCase):
         self.assertTrue(out['text'].endswith('Все системы в норме.'))
         saved = json.loads((self.router.ws.state / 'briefing_latest.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['text'], out['text'])
+        from developer_core.jarvis_local.reminders import parse
+        self.router.reminders.add(parse('напомни в 18:30 забрать посылку', datetime.datetime(2026, 10, 27, 8, 0)))
+        self.assertIn('Напоминания на сегодня: 18:30 — забрать посылку.', b.build()['text'])
 
-    def test_briefing_fails_without_weather(self):
-        b = Briefing(self.router, fetch=lambda url: json.loads(url))
-        out = b.build('Все системы в норме.')
-        self.assertEqual(out['status'], 'FAILED')
-        self.assertIn('не удалось получить погоду', out['text'])
+    def test_briefing_without_city_or_network(self):
+        def broken(url):
+            raise OSError('offline')
+        out = Briefing(self.router, fetch=broken).build()
+        self.assertIn('город не задан', out['text'])
 
     def test_weather_now(self):
         b = Briefing(self.router, fetch=weather)
+        with self.assertRaises(ValueError):
+            b.weather_now()  # no city set yet
         b.set_city('Тула')
         out = b.weather_now()
         self.assertEqual(out['status'], 'PASS')
