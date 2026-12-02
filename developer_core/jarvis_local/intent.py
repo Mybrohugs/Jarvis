@@ -454,6 +454,22 @@ BRIEFING_PHRASES = re.compile(r'^(?:утренний\s+брифинг|брифи
                               r'что\s+сегодня\s+(?:по\s+планам|намечено)|расскажи\s+план\s+на\s+день|план\s+на\s+сегодня)$')
 
 
+WEATHER_Q = re.compile(r'^(?:(?:какая|что\s+с|какая\s+сейчас)\s+)?погод\w*(?:\s+сейчас)?'
+                       r'(?:\s+(?:на\s+улице|за\s+окном)|\s+(?:в|во)\s+([А-ЯЁа-яёA-Za-z\- ]{2,40}))?$|'
+                       r'^какая\s+(?:сейчас\s+)?погода\s+(?:на\s+улице|за\s+окном)$|'
+                       r'^какая\s+температура\s+(?:на\s+улице|за\s+окном)$|'
+                       r'^сколько\s+градусов\s+(?:на\s+улице|за\s+окном)$')
+
+
+def weather_plan(text):
+    """"какая погода", "погода в москве", "сколько градусов за окном" -> live weather (Open-Meteo)."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    m = WEATHER_Q.match(low)
+    if m:
+        return [_step('weather-now', city=(m.group(1) or '').strip())]
+    return []
+
+
 def briefing_plan(text):
     low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
     if BRIEFING_PHRASES.match(low):
@@ -778,7 +794,7 @@ def understand(text):
     rest = re.sub(r'^\s*(?:%s)[\s,!.]+(?:(?:джарвис|jarvis)[\s,!.]+)?' % GREET, '', text, flags=re.I)
     if rest != text and rest.strip():
         text = rest
-    steps = reminder_plan(text) or briefing_plan(text) or calendar_plan(text) or notes_plan(text) or \
+    steps = reminder_plan(text) or briefing_plan(text) or weather_plan(text) or calendar_plan(text) or notes_plan(text) or \
         chinese_plan(text) or lists_plan(text) or mac_plan(text) or \
         music_plan(text) or home_plan(text) or web_plan(text) or browser_plan(text) or \
         docs_merge_plan(text) or apps_plan(text)
@@ -875,6 +891,7 @@ NAMES = {'status': 'показать статус', 'audit': 'показать �
          'home-brightness': 'яркость света', 'home-scenario': 'сценарий умного дома',
          'home-routine': 'домашний режим (я дома / ушёл / утро / вечер)',
          'screen-describe': 'рассказать, что на экране', 'web-answer': 'найти ответ в интернете',
+         'weather-now': 'погода сейчас',
          'app-open': 'открыть программу, папку или сайт', 'file-open': 'открыть найденный файл',
          'desktop-show': 'свернуть все окна', 'windows-list': 'какие программы открыты',
          'explorer-list': 'показать, что в папке', 'explorer-duplicates': 'найти одинаковые файлы (без удаления)',

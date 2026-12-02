@@ -34,7 +34,7 @@ TASKS = {
     'phone-queue': 'read', 'phone-queue-close': 'local',
     'media-status': 'read', 'media-power': 'write', 'media-volume': 'write', 'media-mute': 'write',
     'media-bass': 'write', 'media-ps5': 'write', 'media-scene': 'write',
-    'doctor': 'read', 'briefing': 'read', 'briefing-city': 'selftest', 'push-test': 'selftest',
+    'doctor': 'read', 'briefing': 'read', 'briefing-city': 'selftest', 'weather-now': 'read', 'push-test': 'selftest',
     'pc-find': 'write', 'pc-send': 'write', 'pc-clip-get': 'write', 'pc-clip-set': 'write', 'pc-screen': 'write',
     'profile-show': 'read', 'profile-remember': 'write', 'profile-forget': 'write', 'profile-style': 'write',
     'speech-create': 'write',  # sends the topic to Claude (paid), writes new files only
@@ -807,6 +807,10 @@ class UnifiedTaskRouter:
     def _briefing_city(self, city):
         from .briefing import Briefing
         return Briefing(self).set_city(city)
+
+    def _weather_now(self, city=''):
+        from .briefing import Briefing
+        return Briefing(self).weather_now(city)
 
     def _push_test(self):
         return self.push.notify('JARVIS', 'Проверка уведомлений: всё работает.', '/')

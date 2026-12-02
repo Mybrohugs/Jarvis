@@ -26,7 +26,7 @@ ALLOWED = ('media-volume', 'media-mute', 'media-scene',
            'excel-summary', 'excel-column', 'excel-find', 'excel-open',  # read tables, open one; edits at the PC
            'doc-read', 'doc-find', 'doc-open',  # documents: read and open; edits, PDFs and retelling at the PC
            'app-open', 'file-open', 'desktop-show', 'windows-list',  # allowlisted apps, folders, sites
-           'briefing', 'briefing-city',  # morning summary; city is the owner's own setting
+           'briefing', 'briefing-city', 'weather-now',  # morning summary; live weather; city is the owner's setting
            'mac-volume', 'mac-mute', 'mac-screenshot', 'mac-type',  # this Mac: sound, screen, typing
            'music-play',  # SearXNG -> a YouTube link opened in the browser
            'list-add', 'list-show', 'list-remove', 'list-clear',  # named lists: text only, never executed
@@ -60,6 +60,10 @@ def validate(auto):
         if set(args) != {'city'} or not isinstance(args['city'], str) or not 2 <= len(args['city']) <= 60:
             raise Denied('Bad city')
         return task, {'city': args['city']}
+    if task == 'weather-now':
+        if set(args) != {'city'} or not isinstance(args['city'], str) or len(args['city']) > 60:
+            raise Denied('Bad city')
+        return task, {'city': args['city'].strip()}
     if task == 'mac-volume':
         if not args:
             return task, {}
@@ -289,7 +293,7 @@ def speech_for(task, result):
     if task == 'media-scene' or task.startswith(('pc-', 'profile-', 'reminder-', 'music', 'home-', 'screen-', 'web-', 'chat-',
                                                   'app-', 'file-open', 'desktop-', 'windows-list', 'mac-', 'list-',
                                                   'cal-', 'note-', 'translate', 'repeat-', 'zh-',
-                                                  'briefing')):
+                                                  'briefing', 'weather-')):
         return result.get('speech') or 'Готово.'
     if result.get('status') != 'PASS':
         return 'Команда отправлена, но телевизор не подтвердил результат.'
