@@ -27,6 +27,7 @@ ALLOWED = ('media-volume', 'media-mute', 'media-scene',
            'doc-read', 'doc-find', 'doc-open',  # documents: read and open; edits, PDFs and retelling at the PC
            'app-open', 'file-open', 'desktop-show', 'windows-list',  # allowlisted apps, folders, sites
            'briefing', 'briefing-city', 'weather-now',  # morning summary; live weather; city is the owner's setting
+           'doctor',  # read-only self-check; the spoken answer is the summary
            'mac-volume', 'mac-mute', 'mac-screenshot', 'mac-type',  # this Mac: sound, screen, typing
            'music-play',  # SearXNG -> a YouTube link opened in the browser
            'list-add', 'list-show', 'list-remove', 'list-clear',  # named lists: text only, never executed
@@ -101,7 +102,7 @@ def validate(auto):
         if set(args) != {'text'} or not isinstance(args['text'], str) or not 1 <= len(args['text']) <= 2000:
             raise Denied('Bad note text')
         return task, {'text': args['text']}
-    if task in ('mac-battery', 'repeat-last'):
+    if task in ('mac-battery', 'repeat-last', 'doctor'):
         if args:
             raise Denied('No arguments expected')
         return task, {}
@@ -290,6 +291,8 @@ def validate(auto):
 
 def speech_for(task, result):
     after = result.get('after') or {}
+    if task == 'doctor':
+        return result.get('summary') or 'Готово.'
     if task == 'media-scene' or task.startswith(('pc-', 'profile-', 'reminder-', 'music', 'home-', 'screen-', 'web-', 'chat-',
                                                   'app-', 'file-open', 'desktop-', 'windows-list', 'mac-', 'list-',
                                                   'cal-', 'note-', 'translate', 'repeat-', 'zh-',
@@ -335,7 +338,8 @@ class PhoneExecutor:
         try:
             checked = [validate({'task': s['task'], 'args': s['args']}) for s in plan['steps']]
         except Denied:
-            self.queue.note(item['id'], 'План: %s. Нужно подтверждение за компьютером.' % plan['summary'][:200])
+            self.queue.note(item['id'], 'План: %s. Эта задача выполняется только на компьютере — '
+                            'запрос оставлен в очереди.' % plan['summary'][:160])
             return
         speech = []
         if not self.allow_rate():
