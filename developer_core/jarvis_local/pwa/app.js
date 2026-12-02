@@ -171,7 +171,18 @@ async function playJarvisVoice(text) {
     return;
   }
   await playBuffer(buf, run);
-  if (run === speechRun) { setState('standby'); }
+  if (run === speechRun) { setState('standby'); maybeDialog(false); }
+}
+
+// Dialogue mode: after JARVIS finishes an answer, listen for a follow-up without another tap.
+// The loop stops on silence, on an error, on a manual tap, or when the toggle is off.
+const DLG = 'jarvis.pwa.dialog';
+function dialogOn() { try { return $('dialog').checked; } catch (e) { return false; } }
+try { $('dialog').checked = localStorage.getItem(DLG) === '1'; } catch (e) { /* private mode */ }
+$('dialog').onchange = (e) => { try { localStorage.setItem(DLG, e.target.checked ? '1' : '0'); } catch (err) {} };
+function maybeDialog(isError) {
+  if (isError || !dialogOn() || rec || asking) { return; }
+  setTimeout(() => { if (!rec && !asking && dialogOn()) { startListen(true); } }, 450);
 }
 
 function unlockSpeech() {
@@ -195,7 +206,11 @@ function say(text, isError) {
 }
 
 function iosSay(text, isError) {
-  if (!$('speak').checked || !('speechSynthesis' in window)) { setState(isError ? 'error' : 'standby'); return; }
+  if (!$('speak').checked || !('speechSynthesis' in window)) {
+    setState(isError ? 'error' : 'standby');
+    maybeDialog(isError);
+    return;
+  }
   const run = ++speechRun;
   speechSynthesis.cancel();
   audioMode('playback');
@@ -216,7 +231,7 @@ function iosSay(text, isError) {
     if (ruVoice) { u.voice = ruVoice; }
     u.pitch = ruVoice && /Yuri|Юрий|Maxim|Pavel|Dmitri/i.test(ruVoice.name) ? 0.9 : 0.6;
     u.onstart = () => { if (run === speechRun) { setState(isError ? 'error' : 'speaking'); } };
-    if (i === parts.length - 1) { u.onend = () => { if (run === speechRun) { setState(isError ? 'error' : 'standby'); } }; }
+    if (i === parts.length - 1) { u.onend = () => { if (run === speechRun) { setState(isError ? 'error' : 'standby'); maybeDialog(isError); } }; }
     u.onerror = () => { if (run === speechRun) { setState(isError ? 'error' : 'standby'); } };
     speechSynthesis.speak(u);
   });
@@ -238,6 +253,7 @@ async function connect() {
     const s = await api('/api/summary');
     show('app');
     online(true, 'в сети');
+    macStatus();
     return true;
   } catch (e) {
     if (e.message === 'auth') { token = ''; store(''); }
@@ -288,12 +304,37 @@ function row(main, mainCls, status, utc) {
 }
 const renderQueue = (i) => row(i.text, '', i.status, i.utc);
 const renderAudit = (e) => row(e.task || '?', 'task', e.status || '?', e.utc);
+function renderDialogue(i) {  // one exchange: my words, then the answer of JARVIS
+  const li = el('li', 'k-done dlg');
+  li.append(el('div', 'q', i.q), el('div', 'a', i.a), el('div', 'meta', el('span', 'hud', when(i.utc))));
+  return li;
+}
+
+// Live Mac dials on the station pane: battery, sound, what is playing. Read-only decoration.
+async function macStatus() {
+  try {
+    const s = await api('/api/mac-status');
+    const bits = [];
+    if (s.available === false) { $('macstat').textContent = ''; return; }
+    if (s.battery) { bits.push('🔋 ' + s.battery.percent + '%' + (s.battery.charging ? ' ⚡' : '')); }
+    if (s.sound && s.sound.volume !== null && s.sound.volume !== undefined) {
+      bits.push((s.sound.muted ? '🔇 ' : '🔊 ') + s.sound.volume + '%');
+    }
+    const track = s.playing || s.last_music;
+    if (track) { bits.push('♪ ' + track); }
+    $('macstat').textContent = bits.join('  ·  ');
+  } catch (e) { /* decoration only: the station works without it */ }
+}
+setInterval(() => {
+  if (token && !$('app').hidden && document.visibilityState === 'visible') { macStatus(); }
+}, 60000);
 
 async function openTab(name) {
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
   document.querySelectorAll('.pane').forEach((p) => { p.hidden = p.id !== name; });
   try {
     if (name === 'summary') { await loadSummary(); }
+    if (name === 'dialogue') { await loadList('/api/history', 'dialogue-list', renderDialogue); }
     if (name === 'queue') { await loadList('/api/queue', 'queue-list', renderQueue); }
     if (name === 'audit') { await loadList('/api/audit', 'audit-list', renderAudit); }
   } catch (e) {
@@ -448,12 +489,13 @@ document.querySelectorAll('.chips [data-phrase]').forEach((b) => {
 
 // Push-to-talk: the phone records, the PC transcribes (/api/listen, text only), then it is sent like typed text.
 // Hold the reactor or the mic to talk and release to send; a short tap starts, the next tap sends.
-let rec = null, recStream = null, recStart = 0, recTimer = 0, meter = 0;
+let rec = null, recStream = null, recStart = 0, recTimer = 0, meter = 0, recAuto = false;
 function micUI(on) {
   $('mic').classList.toggle('on', on);
   if (!on) { if (window.JarvisOrb) { JarvisOrb.setLevel(0); } $('lvl').textContent = '00'; }
 }
-async function startListen() {
+async function startListen(auto) {
+  recAuto = !!auto;  // dialogue mode: stop on silence, stay silent when nothing was said
   if (!navigator.mediaDevices || !window.MediaRecorder) { say('Этот iPhone не даёт записывать звук в приложении.', true); return; }
   stopSpeech();  // talking over JARVIS silences it at once (both voices)
   audioMode('play-and-record');
@@ -465,15 +507,16 @@ async function startListen() {
   const chunks = [];
   rec = new MediaRecorder(recStream, type ? { mimeType: type } : undefined);
   rec.ondataavailable = (e) => { if (e.data.size) { chunks.push(e.data); } };
-  rec.onstop = () => sendAudio(new Blob(chunks, { type: (rec.mimeType || type || 'audio/mp4').split(';')[0] }));
+  rec.onstop = () => sendAudio(new Blob(chunks, { type: (rec.mimeType || type || 'audio/mp4').split(';')[0] }), recAuto);
   rec.start();
   recStart = Date.now();
-  recTimer = setTimeout(stopListen, 20000);
+  recTimer = setTimeout(stopListen, recAuto ? 9000 : 20000);  // a follow-up is short; a dictation can be long
   $('reply').textContent = '';
   $('extra').replaceChildren();
   setState('listening');
   micUI(true);
   const AC = window.AudioContext || window.webkitAudioContext;
+  let lastLoud = Date.now() + 2500;  // grace to start speaking before silence detection arms
   if (AC) {
     if (!audioCtx) { audioCtx = new AC(); }
     const an = audioCtx.createAnalyser();
@@ -488,6 +531,10 @@ async function startListen() {
       const lvl = Math.min(1, peak / 64);
       if (window.JarvisOrb) { JarvisOrb.setLevel(lvl); }
       $('lvl').textContent = String(Math.round(lvl * 99)).padStart(2, '0');
+      if (recAuto) {
+        if (lvl > 0.12) { lastLoud = Date.now(); }
+        if (Date.now() - lastLoud > 1600 && Date.now() - recStart > 900) { stopListen(); return; }
+      }
       meter = requestAnimationFrame(tick);
     };
     tick();
@@ -501,9 +548,9 @@ function stopListen() {
   audioMode('playback');  // back to the loud speaker for the answer
   micUI(false);
 }
-async function sendAudio(blob) {
+async function sendAudio(blob, auto) {
   rec = null;
-  if (blob.size < 2000) { setState('standby'); return; }  // a stray tap, nothing said
+  if (blob.size < 2000) { setState('standby'); return; }  // a stray tap or pure silence, nothing said
   setState('thinking');
   try {
     const r = await fetch('/api/listen', {
@@ -512,7 +559,10 @@ async function sendAudio(blob) {
     });
     const data = await r.json();
     if (!r.ok) { throw new Error(r.status === 429 ? 'JARVIS ещё слушает прошлую фразу' : (data.error || 'HTTP ' + r.status)); }
-    if (!data.text) { say('Не расслышал, сэр.', true); return; }
+    if (!data.text) {  // in dialogue mode silence simply ends the loop instead of nagging aloud
+      if (auto) { setState('standby'); } else { say('Не расслышал, сэр.', true); }
+      return;
+    }
     $('say').value = data.text;
     ask({ preventDefault() {} });
   } catch (e) { say('Не получилось распознать: ' + e.message, true); }
