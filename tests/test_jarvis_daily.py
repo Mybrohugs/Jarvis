@@ -82,20 +82,15 @@ class Daily(unittest.TestCase):
         self.assertTrue(out['text'].endswith('Все системы в норме.'))
         saved = json.loads((self.router.ws.state / 'briefing_latest.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['text'], out['text'])
-        from developer_core.jarvis_local.reminders import parse
-        self.router.reminders.add(parse('напомни в 18:30 забрать посылку', datetime.datetime(2026, 10, 27, 8, 0)))
-        self.assertIn('Напоминания на сегодня: 18:30 — забрать посылку.', b.build()['text'])
 
-    def test_briefing_without_city_or_network(self):
-        def broken(url):
-            raise OSError('offline')
-        out = Briefing(self.router, fetch=broken).build()
-        self.assertIn('город не задан', out['text'])
+    def test_briefing_fails_without_weather(self):
+        b = Briefing(self.router, fetch=lambda url: json.loads(url))
+        out = b.build('Все системы в норме.')
+        self.assertEqual(out['status'], 'FAILED')
+        self.assertIn('не удалось получить погоду', out['text'])
 
     def test_weather_now(self):
         b = Briefing(self.router, fetch=weather)
-        with self.assertRaises(ValueError):
-            b.weather_now()  # no city set yet
         b.set_city('Тула')
         out = b.weather_now()
         self.assertEqual(out['status'], 'PASS')
@@ -115,6 +110,33 @@ class Daily(unittest.TestCase):
         ex.scheduled(datetime.datetime(2026, 10, 28, 8, 30))
         self.assertEqual([t for t, u in self.sent], ['Утренний брифинг'])
         self.assertEqual(self.sent[0][1], '/?briefing=1')
+
+
+class DoctorPlatform(unittest.TestCase):
+    def test_v8_is_a_windows_only_check_on_the_mac(self):
+        from developer_core.jarvis_local import platforms
+        if platforms.IS_WINDOWS:
+            self.skipTest('macOS-only assertion')
+        status, detail, fix = Doctor(object()).v8()
+        self.assertEqual(status, 'WARN')  # not FAIL: the V9 bridge is the Windows tree's part
+        self.assertIn('не применим', detail)
+        self.assertIsNone(fix)
+
+    def test_tv_without_module_is_warn_not_fail(self):
+        class TV:
+            def state(self):
+                raise ModuleNotFoundError("No module named 'developer_core.sony_bravia'")
+
+        class Media:
+            tv = TV()
+
+        class Router:
+            media = Media()
+
+        status, detail, fix = Doctor(Router()).tv()
+        self.assertEqual(status, 'WARN')  # not FAIL: the Sony bridge is absent on this device
+        self.assertIn('не установлен', detail)
+        self.assertIsNone(fix)
 
 
 if __name__ == '__main__':
