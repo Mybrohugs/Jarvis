@@ -49,6 +49,8 @@ class Doctor:
         return {'name': name, 'status': status, 'detail': detail, 'fix': fix}
 
     def v8(self):
+        if not platforms.IS_WINDOWS:  # the V9 bridge lives in the full Windows JARVIS DEV tree
+            return 'WARN', 'V8 + Office: мост Windows-ПК, на macOS не применим', None
         cap = self.r.files.capability()
         return ('PASS' if cap['v8_available'] and cap['office_worker_ready'] else 'FAIL',
                 'V8 + Office: ' + ('готов' if cap['v8_available'] else str(cap.get('reason'))), None)
@@ -64,7 +66,10 @@ class Doctor:
             len(entries), len(recent), len(bad), corrupt), None
 
     def tv(self):
-        state = self.r.media.tv.state()
+        try:
+            state = self.r.media.tv.state()
+        except ModuleNotFoundError:  # the Sony bridge is not part of this device (e.g. the Mac port)
+            return 'WARN', 'телевизор: модуль не установлен на этом устройстве', None
         return 'PASS', 'ТВ: %s' % ('включён, громкость %s' % state.get('volume') if state['power'] == 'active'
                                    else 'в режиме ожидания'), None
 
