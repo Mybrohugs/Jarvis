@@ -357,6 +357,16 @@ def profile_plan(text):
         return [_step('profile-style', style='short')]
     if re.fullmatch(r'(?:отвечай|говори) (?:подробнее|подробно|развёрнуто|развернуто)', low):
         return [_step('profile-style', style='detailed')]
+    # Assistant personas: a named communication style the user can switch by voice.
+    if re.fullmatch(r'(?:говори|общайся|отвечай|будь)\s+(?:как|в\s+режиме)\s+учител\w+|режим\s+учителя|'
+                    r'включи\s+режим\s+учителя', low):
+        return [_step('profile-persona', name='teacher')]
+    if re.fullmatch(r'(?:говори|общайся|отвечай|будь)\s+(?:как|в\s+режиме)\s+делов\w+\s+помощник\w*|'
+                    r'режим\s+делов\w+(?:\s+помощник\w+)?|деловой\s+режим', low):
+        return [_step('profile-persona', name='formal')]
+    if re.fullmatch(r'(?:верни\s+)?обычн\w+\s+режим|режим\s+джарвиса|(?:говори|общайся|отвечай)\s+как\s+обычно|'
+                    r'верни\s+обычный\s+стиль', low):
+        return [_step('profile-persona', name='default')]
     for pattern, kind in PROFILE_RULES:
         m = re.match(pattern, low)
         if m:
@@ -448,6 +458,31 @@ def lists_plan(text):
     if parsed['op'] == 'remove':
         return [_step('list-remove', name=parsed['list'], item=parsed['item'])]
     return [_step('list-clear', name=parsed['list'])]
+
+
+def money_plan(text):
+    """Expense tracking: «запиши расход 500 на такси», «сколько я потратил за неделю».
+    Runs before the lists rules: «потратил 300 на еду» is money, not a list named «еdu»."""
+    from .money import period_of
+    t = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    low = t.lower()
+    m = re.fullmatch(r'(?:удали|убери|отмени)\s+последн\w+\s+расход', low)
+    if m:
+        return [_step('money-remove')]
+    m = re.fullmatch(r'(?:покажи|назови|выведи)\s+(?:мои\s+)?расходы(?:\s+(?:за\s+|на\s+)?(.{1,30}))?', low)
+    if m:
+        return [_step('money-list', period=period_of(m.group(1) or ''))]
+    m = re.fullmatch(r'сколько\s+(?:я\s+)?(?:потратил\w*|ушло|денег\s+ушло)(?:\s+(?:за\s+|на\s+)?(.{1,30}))?', low) or \
+        re.fullmatch(r'(?:мои\s+)?расходы(?:\s+(?:за\s+|на\s+)?(.{1,30}))?', low)
+    if m:
+        return [_step('money-sum', period=period_of(m.group(1) or ''))]
+    m = re.fullmatch(r'(?:запиши|добавь|внеси|отметь|зафиксируй)?\s*'
+                     r'(?:расход\s+|трат\w+\s+|потратил\w*\s+|заплатил\w*\s+)?'
+                     r'(\d{1,7}(?:[.,]\d{1,2})?)\s*(?:рубл\w*|руб\w*|р\b|₽)?\s*(?:на|за)\s+(.{1,80})', low)
+    if m:
+        note = t[m.start(2):m.end(2)].strip(' «»"')  # the user's own casing
+        return [_step('money-add', amount=m.group(1), note=note)]
+    return []
 
 
 BRIEFING_PHRASES = re.compile(r'^(?:утренний\s+брифинг|брифинг|сводк\w+\s+дня|что\s+у\s+меня\s+сегодня(?:\s+запланировано)?|'
@@ -779,6 +814,8 @@ def chat_plan(text):
         return [_step('chat-reply', kind='greet')]
     if re.fullmatch(r'(?:спасибо|благодарю|спасибо большое|большое спасибо)', low):
         return [_step('chat-reply', kind='thanks')]
+    if re.fullmatch(r'(?:стоп|хватит|замолчи|молчать|тихо)', low):
+        return [_step('chat-reply', kind='stop')]
     if re.fullmatch(r'(?:пока|до свидания|до связи|спокойной ночи джарвис)', low):
         return [_step('chat-reply', kind='bye')]
     return []
@@ -795,7 +832,7 @@ def understand(text):
     if rest != text and rest.strip():
         text = rest
     steps = reminder_plan(text) or briefing_plan(text) or weather_plan(text) or calendar_plan(text) or notes_plan(text) or \
-        chinese_plan(text) or lists_plan(text) or mac_plan(text) or \
+        money_plan(text) or chinese_plan(text) or lists_plan(text) or mac_plan(text) or \
         music_plan(text) or home_plan(text) or web_plan(text) or browser_plan(text) or \
         docs_merge_plan(text) or apps_plan(text)
     if steps:
@@ -918,6 +955,9 @@ NAMES = {'status': 'показать статус', 'audit': 'показать �
          'zh-lesson': 'урок китайского', 'zh-quiz': 'проверка по китайскому',
          'zh-answer': 'ответ на вопрос проверки', 'zh-dialogue': 'разговорная практика китайского',
          'zh-progress': 'прогресс в китайском', 'zh-echo': 'тренировка произношения с проверкой тонов',
+         'money-add': 'записать расход', 'money-sum': 'сколько потрачено',
+         'money-list': 'показать расходы', 'money-remove': 'удалить последний расход',
+         'profile-persona': 'сменить стиль общения',
          'web-search': 'найти ссылки в интернете', 'web-open': 'открыть сайт в браузере',
          'web-open-result': 'открыть ссылку из найденного', 'web-site-search': 'искать на сайте в браузере',
          'web-download': 'скачать файл в Загрузки (с отменой)', 'web-save': 'сохранить ответ в Документы (с отменой)'}
