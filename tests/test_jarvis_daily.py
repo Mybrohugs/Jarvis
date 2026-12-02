@@ -18,7 +18,9 @@ SUB = {'endpoint': 'https://web.push.apple.com/QXYZ', 'keys': {'p256dh': 'BA' * 
 
 def weather(url):
     if 'geocoding' in url:
-        return {'results': [{'name': 'Тула', 'latitude': 54.2, 'longitude': 37.6, 'timezone': 'Europe/Moscow',
+        from urllib.parse import parse_qs, urlsplit
+        name = parse_qs(urlsplit(url).query).get('name', ['Тула'])[0]
+        return {'results': [{'name': name, 'latitude': 54.2, 'longitude': 37.6, 'timezone': 'Europe/Moscow',
                              'country': 'Россия'}]}
     return {'current': {'temperature_2m': 6.6, 'weather_code': 61},
             'daily': {'temperature_2m_max': [9.2], 'temperature_2m_min': [2.1], 'precipitation_probability_max': [70]}}
@@ -89,6 +91,20 @@ class Daily(unittest.TestCase):
             raise OSError('offline')
         out = Briefing(self.router, fetch=broken).build()
         self.assertIn('город не задан', out['text'])
+
+    def test_weather_now(self):
+        b = Briefing(self.router, fetch=weather)
+        with self.assertRaises(ValueError):
+            b.weather_now()  # no city set yet
+        b.set_city('Тула')
+        out = b.weather_now()
+        self.assertEqual(out['status'], 'PASS')
+        self.assertIn('Тула сейчас плюс 7 градусов, небольшой дождь.', out['speech'])
+        asked = b.weather_now('в Москве')  # another city: geocoded on the fly, config untouched
+        self.assertIn('сейчас плюс 7 градусов', asked['speech'])
+        self.assertEqual(b.config()['city'], 'Тула')  # the saved city stays
+        with self.assertRaises(ValueError):
+            Briefing(self.router, fetch=lambda url: {'results': []}).weather_now('Несуществующий-град')
 
     def test_schedule_runs_briefing_once_and_pushes(self):
         Push(self.router.ws).add_subscription(SUB)

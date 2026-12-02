@@ -17,6 +17,7 @@ from .intent import DANGEROUS, QUOTED, UNSUPPORTED, understand, validate_plan
 MODEL = 'qwen3:8b'
 TASK_HELP = '''Доступные задачи (task и args):
 status {} — статус JARVIS; audit {} — журнал действий; doctor {} — самопроверка; briefing {} — сводка дня;
+weather-now {"city": ""} — ТЕКУЩАЯ погода: город из фразы после «в/во» ("" — мой город); прогноз на завтра — web-answer;
 search {"pattern": "*.xlsx" или "*слово*"} — поиск файлов;
 file-plan {"entries": [{"op": "copy"|"move"|"rename", "src": путь, "dst": путь}]};
 office-read {"path": путь .docx/.xlsx}; office-plan {"src","dst","op","payload"} (op: docx-append-paragraph {"text"},
@@ -70,6 +71,10 @@ EXAMPLES = [
         {'task': 'notepad-open-if-needed', 'args': {}}, {'task': 'notepad-set-text', 'args': {'text': 'позвонить врачу'}}]}),
     ('погода на завтра в питере', {'intent': 'plan', 'steps': [
         {'task': 'web-answer', 'args': {'question': 'погода на завтра в питере'}}]}),
+    ('какая сейчас погода в москве', {'intent': 'plan', 'steps': [
+        {'task': 'weather-now', 'args': {'city': 'москве'}}]}),
+    ('сколько градусов за окном', {'intent': 'plan', 'steps': [
+        {'task': 'weather-now', 'args': {'city': ''}}]}),
     ('расскажи про чёрные дыры', {'intent': 'plan', 'steps': [
         {'task': 'web-answer', 'args': {'question': 'расскажи про чёрные дыры'}}]}),
     ('ты знаешь рецепт сладкой колбасы?', {'intent': 'plan', 'steps': [

@@ -342,9 +342,24 @@ class IntentRound2Tests(unittest.TestCase):
         # «переведи деньги» stays a refusal, not a translation
         self.assertEqual(intent.understand('переведи деньги маме')['intent'], 'refused')
 
+    def test_weather_now(self):
+        self.assertEqual(self.steps('какая погода')[0], {'task': 'weather-now', 'args': {'city': ''}})
+        self.assertEqual(self.steps('погода')[0], {'task': 'weather-now', 'args': {'city': ''}})
+        self.assertEqual(self.steps('Джарвис, какая погода в Москве?')[0],
+                         {'task': 'weather-now', 'args': {'city': 'москве'}})
+        self.assertEqual(self.steps('погода в санкт-петербурге')[0],
+                         {'task': 'weather-now', 'args': {'city': 'санкт-петербурге'}})
+        self.assertEqual(self.steps('сколько градусов за окном')[0], {'task': 'weather-now', 'args': {'city': ''}})
+        self.assertEqual(self.steps('какая температура на улице')[0], {'task': 'weather-now', 'args': {'city': ''}})
+        # a forecast is not "now": the phrase does not become a weather-now step
+        plan = intent.understand('погода на завтра в питере')
+        self.assertNotIn('weather-now', [s['task'] for s in plan.get('steps', [])])
+        # the city setting is a briefing command, not a weather question
+        self.assertEqual(self.steps('мой город — Тула')[0], {'task': 'briefing-city', 'args': {'city': 'тула'}})
+
     def test_tasks_registered(self):
         for task in ('cal-events', 'note-create', 'mac-battery', 'mac-wifi', 'mac-dark',
-                     'translate', 'repeat-last'):
+                     'translate', 'repeat-last', 'weather-now'):
             self.assertIn(task, TASKS)
             self.assertIn(task, intent.PLANNABLE)
 
@@ -363,11 +378,16 @@ class PhoneValidateRound2Tests(unittest.TestCase):
         self.assertEqual(validate({'task': 'translate', 'args': {'text': 'привет', 'lang': 'en'}}),
                          ('translate', {'text': 'привет', 'lang': 'en'}))
         self.assertEqual(validate({'task': 'repeat-last', 'args': {}}), ('repeat-last', {}))
+        self.assertEqual(validate({'task': 'weather-now', 'args': {'city': ''}}), ('weather-now', {'city': ''}))
+        self.assertEqual(validate({'task': 'weather-now', 'args': {'city': 'москве'}}),
+                         ('weather-now', {'city': 'москве'}))
         for bad in ({'task': 'cal-events', 'args': {'day': 'послезавтра'}},
                     {'task': 'note-create', 'args': {'text': ''}},
                     {'task': 'mac-wifi', 'args': {'on': 'да'}},
                     {'task': 'translate', 'args': {'text': 'привет', 'lang': 'de'}},
                     {'task': 'repeat-last', 'args': {'x': 1}},
+                    {'task': 'weather-now', 'args': {}},
+                    {'task': 'weather-now', 'args': {'city': 'x' * 61}},
                     {'task': 'mac-battery', 'args': {'level': 1}}):
             with self.assertRaises(Denied, msg=str(bad)):
                 validate(bad)
@@ -376,7 +396,7 @@ class PhoneValidateRound2Tests(unittest.TestCase):
 class RouterWiringRound2Tests(unittest.TestCase):
     def test_handlers_exist(self):
         for task in ('cal-events', 'note-create', 'mac-battery', 'mac-wifi', 'mac-dark',
-                     'translate', 'repeat-last'):
+                     'translate', 'repeat-last', 'weather-now'):
             self.assertTrue(hasattr(UnifiedTaskRouter, '_' + task.replace('-', '_')), task)
 
 

@@ -20,7 +20,7 @@ from .session import Denied, TrustedLocalSession
 RATE = 16000
 FRAME = 1280  # 80 ms, what openWakeWord expects
 READ_TASKS = ('status', 'doctor', 'briefing', 'media-status', 'audit', 'phone-queue', 'profile-show',
-              'cal-events', 'translate', 'repeat-last', 'mac-battery',
+              'cal-events', 'translate', 'repeat-last', 'mac-battery', 'weather-now',
               'zh-lesson', 'zh-quiz', 'zh-answer', 'zh-dialogue', 'zh-progress', 'zh-echo')
 WAKE_THRESHOLD = 0.15  # owner's voice peaks 0.19-0.42, room noise stays <= 0.07; lower = more sensitive
 BARGE_THRESHOLD = 0.45  # interrupting JARVIS mid-reply needs a loud clear wake: his own voice must not trip it
