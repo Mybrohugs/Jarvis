@@ -34,6 +34,7 @@ ALLOWED = ('media-volume', 'media-mute', 'media-scene',
            'mac-battery', 'mac-wifi', 'mac-dark',  # this Mac: battery read, Wi-Fi, appearance
            'translate', 'repeat-last',  # local model translation; repeat the last answer
            'zh-lesson', 'zh-quiz', 'zh-answer', 'zh-dialogue', 'zh-progress',  # Chinese teacher (local state/LLM)
+           'zh-echo',  # tone drill: start/stop/note; the mic check itself runs in the voice loop
            'chat-reply')  # greetings: a fixed reply
 PROFILE_KINDS = ('name', 'hobby', 'like', 'dislike', 'fact')
 
@@ -130,6 +131,10 @@ def validate(auto):
         if args:
             raise Denied('No arguments expected')
         return task, {}
+    if task == 'zh-echo':
+        if set(args) - {'action'} or args.get('action', 'start') not in ('start', 'stop', 'note'):
+            raise Denied('Bad zh-echo')
+        return task, {'action': args.get('action', 'start')}
     if task == 'chat-reply':
         if set(args) != {'kind'} or args['kind'] not in ('greet', 'how', 'thanks', 'bye'):
             raise Denied('Bad chat reply')

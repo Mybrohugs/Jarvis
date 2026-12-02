@@ -63,6 +63,7 @@ TASKS = {
     'repeat-last': 'read',  # the last spoken answer, from local state
     # Chinese teacher: lessons/quiz/dialogue; progress and quiz state are internal, the LLM is local
     'zh-lesson': 'read', 'zh-quiz': 'read', 'zh-answer': 'read', 'zh-dialogue': 'read', 'zh-progress': 'read',
+    'zh-echo': 'read',  # tone drill start/stop; the mic check itself runs in the voice loop
     # Excel: the owner's real tables (Documents/Desktop/Downloads); edits keep a backup and roll back
     'excel-summary': 'read', 'excel-column': 'read', 'excel-find': 'read',
     'excel-create': 'write', 'excel-append': 'write', 'excel-open': 'write',
@@ -666,6 +667,11 @@ class UnifiedTaskRouter:
 
     def _zh_progress(self):
         return self._zh('zh-progress', lambda ct: ct.progress(self.ws.state))
+
+    def _zh_echo(self, action='start'):
+        return self._zh('zh-echo', lambda ct: ct.echo_stop(self.ws.state) if action == 'stop'
+                        else ct.echo_note(self.ws.state) if action == 'note'
+                        else ct.echo_start(self.ws.state))
 
 
 
