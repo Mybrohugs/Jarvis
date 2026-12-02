@@ -144,13 +144,15 @@ class DoctorPlatform(unittest.TestCase):
         self.assertIsNone(fix)
 
     def test_tailscale_funnel_is_pass(self):
-        import json
+        from developer_core.jarvis_local import doctor as doc
+        orig = doc._funnel_host
+        doc._funnel_host = lambda: 'x.ts.net'
+        self.addCleanup(setattr, doc, '_funnel_host', orig)
         from types import SimpleNamespace
 
         def fake_run(cmd, **kw):
-            if cmd[1] == 'status':
-                return SimpleNamespace(stdout=json.dumps({'BackendState': 'Running', 'Peer': {}}))
-            return SimpleNamespace(stdout='https://x.ts.net (Funnel on)\n|-- / proxy http://127.0.0.1:10790')
+            self.assertEqual(cmd[0], 'dig')  # Funnel is proven by public DNS, not the GUI-bound CLI
+            return SimpleNamespace(stdout='185.40.234.55\n')
 
         status, detail, fix = Doctor(object(), run=fake_run).tailscale()
         self.assertEqual(status, 'PASS')  # Funnel is the designed iPhone path, not a defect

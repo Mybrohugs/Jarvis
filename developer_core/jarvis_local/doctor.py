@@ -35,6 +35,14 @@ def _ollama_models():
         c.close()
 
 
+def _funnel_host():
+    try:
+        return json.loads((Path(__file__).resolve().parents[2] / '.jarvis-local.json')
+                          .read_text(encoding='utf-8')).get('tailnet_host') or ''
+    except (OSError, ValueError):
+        return ''
+
+
 class Doctor:
     def __init__(self, router, run=subprocess.run, http_ok=_http_ok, clock=time.time, models=_ollama_models,
                  keys=None):
@@ -88,6 +96,18 @@ class Doctor:
         return 'FAIL', 'исполнитель команд телефона не отвечает', 'запустите ' + START
 
     def tailscale(self):
+        # Funnel first: public DNS answers for the ts.net name only while Funnel is on, and this
+        # check works under launchd too — the Tailscale CLI dies there with 'GUI failed to start'.
+        host = _funnel_host()
+        if host:
+            try:
+                d = self.run(['dig', '+short', '@1.1.1.1', host, 'A'], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, encoding='utf-8', errors='replace', timeout=10)
+                ips = [l.strip() for l in (d.stdout or '').splitlines() if l.strip()]
+                if any(ip[0].isdigit() and not ip.startswith('100.') for ip in ips):
+                    return 'PASS', 'Tailscale: работает, панель доступна через Funnel', None
+            except Exception:
+                pass
         try:
             p = self.run([TAILSCALE, 'status', '--json'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          encoding='utf-8', errors='replace', timeout=10)
@@ -96,13 +116,6 @@ class Doctor:
             return 'WARN', 'Tailscale: не удалось проверить статус', None
         if data.get('BackendState') != 'Running':
             return 'FAIL', 'Tailscale: ' + str(data.get('BackendState')), 'откройте Tailscale и войдите'
-        try:
-            s = self.run([TAILSCALE, 'serve', 'status'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         encoding='utf-8', errors='replace', timeout=10)
-            if 'Funnel on' in (s.stdout or ''):  # the phone panel opens over plain internet by design
-                return 'PASS', 'Tailscale: работает, панель доступна через Funnel', None
-        except Exception:
-            pass
         peers = [v for v in (data.get('Peer') or {}).values() if v.get('OS') == 'iOS']
         online = any(v.get('Online') for v in peers)
         return ('PASS' if online else 'WARN'), 'Tailscale: работает, iPhone %s' % ('в сети' if online else 'не в сети'), None
