@@ -100,7 +100,7 @@ def kwargs(q):
         return {**kw, 'approval': q.approval} if c == 'file-apply' else kw
     if c in ('office-plan', 'office-apply'):
         kw = {'src': q.src, 'dst': q.dst, 'op': q.op, 'payload': office_payload(q)}
-        return {**kw, 'approval': q.approval} if c == 'office-apply' else kw
+        return {**kw, 'approval': q.approval} if c == 'file-apply' else kw
     return {'search': lambda: {'pattern': q.pattern}, 'office-read': lambda: {'path': q.path},
             'browser-allow-host': lambda: {'host': q.host}, 'notepad-set-text': lambda: {'text': q.text},
             'phone-queue-close': lambda: {'item_id': q.item_id, 'outcome': q.outcome},
@@ -136,6 +136,9 @@ def main(argv=None):
         router = UnifiedTaskRouter(open_session(q.read_only), q.workspace, q.v8, q.v2)
         if q.command == 'ask':
             plan = understand_smart(q.text)
+            if plan['intent'] == 'unknown':
+                from . import missed
+                missed.record(router.ws, q.text, plan)  # weekly self-review reads these
             if plan['intent'] != 'plan' or q.plan_only:
                 print(json.dumps(plan, ensure_ascii=False, indent=2))
                 return 0 if plan['intent'] == 'plan' else 1
