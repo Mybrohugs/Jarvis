@@ -39,6 +39,12 @@ ALLOWED = ('media-volume', 'media-mute', 'media-scene',
            'money-add', 'money-sum', 'money-list', 'money-remove',  # the user's own expense notes, local JSON
            'profile-persona',  # named communication style, the user's own setting
            'voice-set',  # switch the JARVIS voice on this Mac's voice server
+           'scan-inbox',  # OCR of phone-inbox photos into Documents/JARVIS; copies only, originals stay
+           'watch-add', 'watch-list', 'watch-remove', 'watch-check',  # watchers: list + SearXNG, push only
+           'idea-add', 'idea-list',  # voice notepad: local JSON + Notes.app
+           'mail-digest',  # unread senders/subjects only, Mail.app read-only
+           'code-write', 'code-explain',  # scripts land in the workspace and are never run
+           'improve-report',  # self-review report; nothing changes by itself
            'chat-reply')  # greetings: a fixed reply
 PROFILE_KINDS = ('name', 'hobby', 'like', 'dislike', 'fact')
 
@@ -170,6 +176,32 @@ def validate(auto):
         if set(args) != {'voice'} or not isinstance(args['voice'], str) or args['voice'] not in VOICES + ('default',):
             raise Denied('Bad voice')
         return task, {'voice': args['voice']}
+    if task in ('scan-inbox', 'watch-list', 'watch-check', 'idea-list', 'mail-digest', 'improve-report'):
+        if args:
+            raise Denied('No arguments expected')
+        return task, {}
+    if task == 'watch-add':
+        if set(args) != {'query', 'target'} or not isinstance(args['query'], str) \
+                or not 2 <= len(args['query']) <= 200 or type(args['target']) is not int \
+                or not 0 <= args['target'] <= 10 ** 8:
+            raise Denied('Bad watch')
+        return task, {'query': args['query'], 'target': args['target']}
+    if task == 'watch-remove':
+        if set(args) != {'query'} or not isinstance(args['query'], str) or len(args['query']) > 200:
+            raise Denied('Bad watch remove')
+        return task, {'query': args['query']}
+    if task == 'idea-add':
+        if set(args) != {'text'} or not isinstance(args['text'], str) or not 1 <= len(args['text']) <= 2000:
+            raise Denied('Bad idea')
+        return task, {'text': args['text']}
+    if task == 'code-write':
+        if set(args) != {'spec'} or not isinstance(args['spec'], str) or not 2 <= len(args['spec']) <= 500:
+            raise Denied('Bad code spec')
+        return task, {'spec': args['spec']}
+    if task == 'code-explain':
+        if set(args) != {'text'} or not isinstance(args['text'], str) or not 2 <= len(args['text']) <= 2000:
+            raise Denied('Bad explain text')
+        return task, {'text': args['text']}
     if task == 'profile-remember':
         if set(args) != {'kind', 'text'} or args['kind'] not in PROFILE_KINDS or not isinstance(args['text'], str) \
                 or not 1 <= len(args['text']) <= 200:
@@ -322,7 +354,8 @@ def speech_for(task, result):
     if task == 'media-scene' or task.startswith(('pc-', 'profile-', 'reminder-', 'music', 'home-', 'screen-', 'web-', 'chat-',
                                                   'app-', 'file-open', 'desktop-', 'windows-list', 'mac-', 'list-',
                                                   'cal-', 'note-', 'translate', 'repeat-', 'zh-', 'money-',
-                                                  'voice-', 'briefing', 'weather-')):
+                                                  'voice-', 'briefing', 'weather-', 'scan-', 'watch-', 'idea-',
+                                                  'mail-', 'code-', 'improve-')):
         return result.get('speech') or 'Готово.'
     if result.get('status') != 'PASS':
         return 'Команда отправлена, но телевизор не подтвердил результат.'
@@ -472,6 +505,16 @@ class PhoneExecutor:
         except (OSError, ValueError):
             pass
         today = now.strftime('%Y-%m-%d')
+        if s.get('watch_hour') != now.strftime('%Y-%m-%d %H'):
+            s['watch_hour'] = now.strftime('%Y-%m-%d %H')
+            state.write_text(json.dumps(s), encoding='utf-8')
+            try:
+                from .watchers import Watchers, check_all
+                if Watchers(self.router.ws.state).items():  # no watches: no search traffic at all
+                    for h in check_all(self.router.ws.state)[:3]:
+                        self._push('JARVIS: отслеживание', h['speech'][:180], '/')
+            except Exception:
+                pass  # offline / SearXNG down: the watches simply wait for the next hour
         if now.strftime('%H:%M') >= cfg_time and s.get('briefing_day') != today and now.hour < 12:
             s['briefing_day'] = today
             state.write_text(json.dumps(s), encoding='utf-8')

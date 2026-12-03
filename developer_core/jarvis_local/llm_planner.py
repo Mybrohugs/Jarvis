@@ -26,7 +26,7 @@ file-plan {"entries": [{"op": "copy"|"move"|"rename", "src": путь, "dst": п
 office-read {"path": путь .docx/.xlsx}; office-plan {"src","dst","op","payload"} (op: docx-append-paragraph {"text"},
 xlsx-append-row {"cells": [...]}, xlsx-set-cell {"cell","value"}; dst = src с суффиксом -jarvis перед расширением);
 browser-read {"url": "https://..."} — ТОЛЬКО адрес сайта, названный во фразе дословно; нет адреса — не используй;
-notepad-open-if-needed {}; notepad-set-text {"text"};
+notepad-open-if-needed {}; notepad-set-text {"text};
 media-status {}; media-power {"on": true|false}; media-volume {"level": 0..60} или {"delta": -10..10};
 media-mute {"on": true|false}; media-bass {"level": 0..12} или {"delta": -6..6} — басы/сабвуфер;
 media-ps5 {} — включить PlayStation (только приставку); media-scene {"name": "game"|"movie"|"night"} — сценарии;
@@ -45,7 +45,13 @@ mac-battery {} — заряд батареи; mac-wifi {"on": true|false} — Wi
 translate {"text", "lang": "en"|"ru"} — перевести фразу; repeat-last {} — повторить мой последний ответ.
 zh-lesson {} — урок китайского (новые слова); zh-quiz {} — проверь меня по китайскому;
 zh-dialogue {} — начать разговорную практику по-китайски; zh-progress {} — мой прогресс в китайском;
-zh-echo {} — тренировка произношения и тонов («потренируем произношение», «проверь мои тоны»).'''
+zh-echo {} — тренировка произношения и тонов («потренируем произношение», «проверь мои тоны»).
+scan-inbox {} — обработать сканы/чеки, присланные с телефона (OCR, раскладка по папкам);
+watch-add {"query", "target": 0} — следить за ценой/темой (target 0 — без порога), query дословно из фразы;
+watch-list {} — что отслеживается; watch-remove {"query"} — перестать следить; watch-check {} — проверить сейчас;
+idea-add {"text"} — записать мысль дословно; idea-list {} — прочитать мысли;
+mail-digest {} — обзор непрочитанной почты; code-write {"spec"} — написать скрипт по описанию (не запускается);
+code-explain {"text"} — объяснить ошибку/код; improve-report {} — предложения по самоулучшению.'''
 SYSTEM = ('Ты планировщик ассистента JARVIS. Переведи русскую фразу пользователя в JSON-план. '
           'Отвечай ТОЛЬКО JSON: {"intent":"plan","steps":[{"task":...,"args":{...}}]} или '
           '{"intent":"unknown","reason":"..."}. Используй только задачи из списка. Не выдумывай пути, файлы, '
