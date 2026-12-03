@@ -485,6 +485,27 @@ def money_plan(text):
     return []
 
 
+def voice_plan(text):
+    """Switch the JARVIS voice: «говори мужским голосом», «смени голос на женский», «верни прежний голос».
+    Runs before the persona rules: «голос» is about the sound, «как учитель» about the style."""
+    t = re.sub(r'^(джарвис|jarvis|джорс|джордж),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    low = t.lower()
+    if re.fullmatch(r'(?:верни|включи|поставь)\s+(?:прежний|обычный|старый|родной)\s+голос', low) or \
+            re.fullmatch(r'говори\s+как\s+раньше', low):
+        return [_step('voice-set', voice='default')]
+    m = re.fullmatch(r'(?:говори|разговаривай|отвечай|озвучивай)(?:\s+теперь)?\s+(мужским|женским)\s+голосом', low) or \
+        re.fullmatch(r'(?:смени|поменяй|поставь|включи|сделай)\s+голос\s+(?:на\s+)?(мужской|женский)', low)
+    if m:
+        return [_step('voice-set', voice='Charon' if m.group(1).startswith('муж') else 'Kore')]
+    m = re.fullmatch(r'(?:смени|поменяй|поставь|включи)\s+голос\s+на\s+([a-z]+)', low)
+    if m:
+        from .gemini_voice import VOICES
+        name = next((v for v in VOICES if v.lower() == m.group(1)), None)
+        if name:
+            return [_step('voice-set', voice=name)]
+    return []
+
+
 BRIEFING_PHRASES = re.compile(r'^(?:утренний\s+брифинг|брифинг|сводк\w+\s+дня|что\s+у\s+меня\s+сегодня(?:\s+запланировано)?|'
                               r'что\s+сегодня\s+(?:по\s+планам|намечено)|расскажи\s+план\s+на\s+день|план\s+на\s+сегодня)$')
 
@@ -587,7 +608,7 @@ def mac_plan(text):
     m = re.fullmatch(r'(?:сделай\s+)?%s\s+(громче|погромче|тише|потише)(?:\s+на\s+(\d{1,2}))?' % MAC_WORDS, low)
     if m:
         n = int(m.group(2) or 10)
-        return [_step('mac-volume', delta=n if 'громче' in m.group(1) else -n)]
+        return [_step('mac-volume', delta=n if 'громче' в m.group(1) else -n)]
     return []
 
 
@@ -832,7 +853,7 @@ def understand(text):
     if rest != text and rest.strip():
         text = rest
     steps = reminder_plan(text) or briefing_plan(text) or weather_plan(text) or calendar_plan(text) or notes_plan(text) or \
-        money_plan(text) or chinese_plan(text) or lists_plan(text) or mac_plan(text) or \
+        money_plan(text) or voice_plan(text) or chinese_plan(text) or lists_plan(text) or mac_plan(text) or \
         music_plan(text) or home_plan(text) or web_plan(text) or browser_plan(text) or \
         docs_merge_plan(text) or apps_plan(text)
     if steps:
@@ -958,6 +979,7 @@ NAMES = {'status': 'показать статус', 'audit': 'показать �
          'money-add': 'записать расход', 'money-sum': 'сколько потрачено',
          'money-list': 'показать расходы', 'money-remove': 'удалить последний расход',
          'profile-persona': 'сменить стиль общения',
+         'voice-set': 'сменить голос',
          'web-search': 'найти ссылки в интернете', 'web-open': 'открыть сайт в браузере',
          'web-open-result': 'открыть ссылку из найденного', 'web-site-search': 'искать на сайте в браузере',
          'web-download': 'скачать файл в Загрузки (с отменой)', 'web-save': 'сохранить ответ в Документы (с отменой)'}
