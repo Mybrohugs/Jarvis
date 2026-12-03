@@ -26,7 +26,7 @@ file-plan {"entries": [{"op": "copy"|"move"|"rename", "src": путь, "dst": п
 office-read {"path": путь .docx/.xlsx}; office-plan {"src","dst","op","payload"} (op: docx-append-paragraph {"text"},
 xlsx-append-row {"cells": [...]}, xlsx-set-cell {"cell","value"}; dst = src с суффиксом -jarvis перед расширением);
 browser-read {"url": "https://..."} — ТОЛЬКО адрес сайта, названный во фразе дословно; нет адреса — не используй;
-notepad-open-if-needed {}; notepad-set-text {"text};
+notepad-open-if-needed {}; notepad-set-text {"text"};
 media-status {}; media-power {"on": true|false}; media-volume {"level": 0..60} или {"delta": -10..10};
 media-mute {"on": true|false}; media-bass {"level": 0..12} или {"delta": -6..6} — басы/сабвуфер;
 media-ps5 {} — включить PlayStation (только приставку); media-scene {"name": "game"|"movie"|"night"} — сценарии;
