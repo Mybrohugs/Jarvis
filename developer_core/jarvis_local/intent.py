@@ -732,12 +732,12 @@ def code_plan(text):
     """«напиши скрипт, который …» (workspace only, never run) / «объясни ошибку …»."""
     raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
     m = re.fullmatch(r'(?:напиши|создай|сгенерируй)\s+(?:мне\s+)?(?:скрипт|программу|код)'
-                     r'(?:\s+(?:который|которая|для))?[:,]?\s+(.{2,500})', raw, re.I)
+                     r'(?:\s+(?:который|которая|для))?[,:]?\s+(.{2,500})', raw, re.I)
     if m:
         return [_step('code-write', spec=m.group(1).strip(' «»"'))]
-    m = re.fullmatch(r'(?:объясни|разъясни)\s+(?:мне\s+)?(?:ошибку|код|этот\s+код|эту\s+ошибку)[:,]?\s+(.{2,2000})',
+    m = re.fullmatch(r'(?:объясни|разъясни)\s+(?:мне\s+)?(?:ошибку|код|этот\s+код|эту\s+ошибку)[,:]?\s+(.{2,2000})',
                      raw, re.I) or \
-        re.fullmatch(r'что\s+значит\s+(?:ошибка|код)[:,]?\s+(.{2,2000})', raw, re.I)
+        re.fullmatch(r'что\s+значит\s+(?:ошибка|код)[,:]?\s+(.{2,2000})', raw, re.I)
     if m:
         return [_step('code-explain', text=m.group(1).strip(' «»"'))]
     return []
