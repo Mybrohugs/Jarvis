@@ -213,6 +213,34 @@ class GeminiVoice:
                         pass
         raise last or Denied('Gemini: every voice model is resting (daily quota)')
 
+    def _generate_long(self, text):
+        """Long answer when no local voice is installed: Gemini too, chunked per sentence with
+        0.2 s gaps. Every chunk is cached separately, so repeated phrases cost no quota."""
+        import numpy as np
+        parts, cur = [], ''
+        for sentence in re.findall(r'[^.!?…]+[.!?…]*\s*', text) or [text]:
+            if cur and len(cur) + len(sentence) > 450:
+                parts.append(cur)
+                cur = ''
+            cur += sentence
+        if cur.strip():
+            parts.append(cur)
+        gap = np.zeros(int(voice_dsp.RATE * 0.2))
+        chunks = []
+        for part in parts:
+            part = part.strip()[:500]
+            hit = self._hit(part)
+            if hit.is_file():
+                raw = hit.read_bytes()
+            else:
+                with self.lock:
+                    raw = self._generate(part)
+                tmp = hit.with_suffix('.tmp')
+                tmp.write_bytes(raw)
+                os.replace(tmp, hit)
+            chunks += [voice_dsp.wav_to_array(raw)[0], gap]
+        return voice_dsp.to_wav(np.concatenate(chunks[:-1]), voice_dsp.RATE)
+
     @property
     def style(self):
         return '%s/%s' % (self.voice, self.effect or 'clean')
@@ -233,6 +261,8 @@ class GeminiVoice:
             data = hit.read_bytes()
         elif (local or len(text) > LONG_TEXT) and self.local is not None:
             return self._finish(*self.local(text))
+        elif len(text) > LONG_TEXT:  # no local voice here: stay in the same Gemini voice, chunked
+            data = self._generate_long(text)
         else:
             try:
                 with self.lock:
