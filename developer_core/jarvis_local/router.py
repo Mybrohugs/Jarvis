@@ -75,6 +75,18 @@ TASKS = {
     'money-add': 'write', 'money-sum': 'read', 'money-list': 'read', 'money-remove': 'write',
     'profile-persona': 'write',  # named communication style, the user's own setting
     'voice-set': 'write',  # switch the JARVIS voice on this Mac's voice server (127.0.0.1:10791)
+    # Smart scanner: phone-inbox photos/PDFs -> OCR in Docker (no network) -> Documents/JARVIS, receipts into money
+    'scan-inbox': 'write',
+    # Price/link watchers: a local list, SearXNG checks, push only — JARVIS never buys or books
+    'watch-add': 'write', 'watch-list': 'read', 'watch-remove': 'write', 'watch-check': 'write',
+    # Voice notepad: local JSON + a copy in Notes.app
+    'idea-add': 'write', 'idea-list': 'read',
+    # Mail.app: unread senders/subjects only, nothing is marked or moved
+    'mail-digest': 'read',
+    # Coding helper: scripts into the workspace only (never run); explanations are spoken
+    'code-write': 'write', 'code-explain': 'read',
+    # Self-improvement: a report from the missed-commands journal; nothing changes by itself
+    'improve-report': 'read',
 }
 
 
@@ -648,6 +660,90 @@ class UnifiedTaskRouter:
         if voice == 'default':
             return {'status': 'PASS', 'style': out.get('style'), 'speech': 'Вернул прежний голос.'}
         return {'status': 'PASS', 'style': out.get('style'), 'speech': 'Теперь говорю голосом %s.' % voice}
+
+    # ---- smart scanner / watchers / ideas / mail / coding / self-improvement ----
+
+    def _scan_inbox(self, limit=5):
+        from .scan import Scanner
+        return Scanner(self.ws).process(self.session, limit)
+
+    @property
+    def watchers(self):
+        from .watchers import Watchers
+        return Watchers(self.ws.state)
+
+    def _watch_add(self, query, target=0):
+        self.session.confirm({'task': 'watch-add', 'query': str(query)[:80], 'target': target or 'без порога'})
+        try:
+            item = self.watchers.add(query, target or None)
+        except ValueError as exc:
+            raise Denied(str(exc)) from None
+        self.ws.journal.record('watch-add', 'PASS', query=item['query'][:80], target=item.get('target'), rollback=[])
+        speech = 'Слежу за «%s»%s. Проверяю примерно раз в час.' % (
+            item['query'], ', порог %d ₽' % item['target'] if item.get('target') else '')
+        return {'status': 'PASS', 'watch': item, 'speech': speech}
+
+    def _watch_list(self):
+        items = self.watchers.items()
+        if not items:
+            return {'status': 'PASS', 'items': [], 'speech': 'Ничего не отслеживаю.'}
+        parts = ['«%s»%s' % (i['query'], ' до %d ₽' % i['target'] if i.get('target') else '') for i in items]
+        return {'status': 'PASS', 'items': items, 'speech': 'Отслеживаю: %s.' % '; '.join(parts)}
+
+    def _watch_remove(self, query=''):
+        self.session.confirm({'task': 'watch-remove', 'query': str(query)[:80]})
+        n = self.watchers.remove(query)
+        self.ws.journal.record('watch-remove', 'PASS', query=str(query)[:80], removed=n, rollback=[])
+        return {'status': 'PASS', 'removed': n,
+                'speech': ('Больше не слежу: %s.' % query) if n else 'Такого отслеживания нет.'}
+
+    def _watch_check(self):
+        from .watchers import check_all
+        self.session.confirm({'task': 'watch-check', 'sent_to': 'SearXNG -> search engines'})
+        hits = check_all(self.ws.state)
+        for h in hits[:3]:
+            try:
+                self.push.notify('JARVIS: отслеживание', h['speech'][:180], '/')
+            except Exception:
+                pass  # no subscribed phone: the spoken answer still carries the news
+        self.ws.journal.record('watch-check', 'PASS', hits=len(hits), rollback=[])
+        speech = ' '.join(h['speech'] for h in hits[:3]) if hits else 'Проверил отслеживание: без новостей.'
+        return {'status': 'PASS', 'hits': hits, 'speech': speech}
+
+    def _idea_add(self, text):
+        self.session.confirm({'task': 'idea-add', 'chars': len(text)})
+        from .ideas import add_everywhere
+        try:
+            idea, synced = add_everywhere(self.ws.state, text)
+        except ValueError as exc:
+            raise Denied(str(exc)) from None
+        self.ws.journal.record('idea-add', 'PASS', chars=len(text), notes=synced, rollback=[])
+        return {'status': 'PASS', 'idea': idea, 'synced': synced,
+                'speech': 'Записал мысль.%s' % (' Добавил в Заметки.' if synced else '')}
+
+    def _idea_list(self):
+        from .ideas import Ideas
+        items = Ideas(self.ws.state).last()
+        if not items:
+            return {'status': 'PASS', 'items': [], 'speech': 'Мыслей пока не записано.'}
+        return {'status': 'PASS', 'items': items,
+                'speech': 'Последние мысли: %s.' % '; '.join(i['text'] for i in items)}
+
+    def _mail_digest(self):
+        from .mail import digest
+        return digest()
+
+    def _code_write(self, spec):
+        from .coder import Coder
+        return Coder(self.ws).write(spec, self.session)
+
+    def _code_explain(self, text):
+        from .coder import Coder
+        return Coder(self.ws).explain(text)
+
+    def _improve_report(self):
+        from .self_improve import report
+        return report(self.ws)
 
     # ---- macOS built-in apps and system ----
 
