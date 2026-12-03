@@ -74,6 +74,7 @@ TASKS = {
     # Money tracking: the user's own notes; local JSON, never any payment
     'money-add': 'write', 'money-sum': 'read', 'money-list': 'read', 'money-remove': 'write',
     'profile-persona': 'write',  # named communication style, the user's own setting
+    'voice-set': 'write',  # switch the JARVIS voice on this Mac's voice server (127.0.0.1:10791)
 }
 
 
@@ -636,6 +637,17 @@ class UnifiedTaskRouter:
     def _profile_persona(self, name):
         self.session.confirm({'task': 'profile-persona', 'name': name})
         return self.profile.set_persona(name)
+
+    def _voice_set(self, voice='default'):
+        from .gemini_voice import VOICES, ask_voice_server
+        if voice != 'default' and voice not in VOICES:
+            raise Denied('Неизвестный голос: ' + str(voice))
+        self.session.confirm({'task': 'voice-set', 'voice': voice})
+        out = ask_voice_server(voice)  # Denied if the voice server is down: start gemini_voice serve
+        self.ws.journal.record('voice-set', 'PASS', voice=voice, style=out.get('style'), rollback=[])
+        if voice == 'default':
+            return {'status': 'PASS', 'style': out.get('style'), 'speech': 'Вернул прежний голос.'}
+        return {'status': 'PASS', 'style': out.get('style'), 'speech': 'Теперь говорю голосом %s.' % voice}
 
     # ---- macOS built-in apps and system ----
 

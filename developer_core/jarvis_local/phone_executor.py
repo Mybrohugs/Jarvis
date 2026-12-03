@@ -38,6 +38,7 @@ ALLOWED = ('media-volume', 'media-mute', 'media-scene',
            'zh-echo',  # tone drill: start/stop/note; the mic check itself runs in the voice loop
            'money-add', 'money-sum', 'money-list', 'money-remove',  # the user's own expense notes, local JSON
            'profile-persona',  # named communication style, the user's own setting
+           'voice-set',  # switch the JARVIS voice on this Mac's voice server
            'chat-reply')  # greetings: a fixed reply
 PROFILE_KINDS = ('name', 'hobby', 'like', 'dislike', 'fact')
 
@@ -164,6 +165,11 @@ def validate(auto):
         if set(args) != {'name'} or args['name'] not in ('default', 'teacher', 'formal'):
             raise Denied('Bad persona')
         return task, {'name': args['name']}
+    if task == 'voice-set':
+        from .gemini_voice import VOICES
+        if set(args) != {'voice'} or not isinstance(args['voice'], str) or args['voice'] not in VOICES + ('default',):
+            raise Denied('Bad voice')
+        return task, {'voice': args['voice']}
     if task == 'profile-remember':
         if set(args) != {'kind', 'text'} or args['kind'] not in PROFILE_KINDS or not isinstance(args['text'], str) \
                 or not 1 <= len(args['text']) <= 200:
@@ -316,7 +322,7 @@ def speech_for(task, result):
     if task == 'media-scene' or task.startswith(('pc-', 'profile-', 'reminder-', 'music', 'home-', 'screen-', 'web-', 'chat-',
                                                   'app-', 'file-open', 'desktop-', 'windows-list', 'mac-', 'list-',
                                                   'cal-', 'note-', 'translate', 'repeat-', 'zh-', 'money-',
-                                                  'briefing', 'weather-')):
+                                                  'voice-', 'briefing', 'weather-')):
         return result.get('speech') or 'Готово.'
     if result.get('status') != 'PASS':
         return 'Команда отправлена, но телевизор не подтвердил результат.'
