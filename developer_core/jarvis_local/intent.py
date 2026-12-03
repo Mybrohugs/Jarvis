@@ -676,6 +676,83 @@ def chinese_plan(text):
     return []
 
 
+def scan_plan(text):
+    """«обработай сканы с телефона» -> OCR + sorting of the phone inbox (scan.py)."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'(?:обработай|разбери|проверь|посмотри)\s+(?:сканы|фото документов|документы\s+с\s+телефона|'
+                    r'сканы\s+с\s+(?:телефона|айфона))|(?:обработай|разбери)\s+чеки', low):
+        return [_step('scan-inbox')]
+    return []
+
+
+def watch_plan(text):
+    """«следи за билетами москва-пекин дешевле 30000» / «что ты отслеживаешь» / «проверь цены»."""
+    t = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    low = t.lower()
+    if re.fullmatch(r'(?:что|покажи)(?:\s+ты)?\s+(?:отслеживаешь|мониторишь)|мои\s+отслеживания|'
+                    r'список\s+отслеживания', low):
+        return [_step('watch-list')]
+    if re.fullmatch(r'(?:проверь|обнови)\s+(?:цены|отслеживание|слежение)', low):
+        return [_step('watch-check')]
+    m = re.fullmatch(r'(?:не\s+следи\s+за|хватит\s+следить\s+за|удали\s+отслеживание|отмени\s+слежение\s+за)\s*(.{0,200})', low)
+    if m:
+        return [_step('watch-remove', query=m.group(1).strip())]
+    m = re.fullmatch(r'(?:следи|мониторь|отслеживай)\s+за\s+(.+?)'
+                     r'(?:\s*[,,]?\s*(?:дешевле|ниже|до)\s+(\d[\d\s]{0,12})\s*(?:рубл\w*|руб|₽)?)?', low)
+    if m:
+        query = t[m.start(1):m.end(1)].strip(' «»",')
+        target = int(re.sub(r'\s', '', m.group(2))) if m.group(2) else 0
+        return [_step('watch-add', query=query, target=target)]
+    return []
+
+
+def idea_plan(text):
+    """«запиши мысль: …» / «мои идеи» — the voice notepad (local + Notes.app)."""
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    low = raw.lower()
+    m = re.fullmatch(r'(?:запиши|сохрани|добавь)\s+(?:мысль|идею)\s*[,:—-]?\s*(.{1,2000})', raw, re.I)
+    if m:
+        return [_step('idea-add', text=m.group(1).strip(' «»"'))]
+    if re.fullmatch(r'(?:какие|покажи|прочитай|зачитай)\s+(?:мои\s+)?(?:мысли|идеи)|'
+                    r'что\s+я\s+(?:надиктовал|записывал)(?:\s+в\s+мысли)?', low):
+        return [_step('idea-list')]
+    return []
+
+
+def mail_plan(text):
+    """«что в почте» / «проверь почту» — the unread digest (senders + subjects only)."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'(?:проверь|посмотри|прочитай)\s+(?:мою\s+)?почту|что\s+(?:у меня\s+)?(?:в\s+почте|нового\s+в\s+почте)|'
+                    r'есть\s+(?:ли\s+)?(?:непрочитанные|новые)\s+письма|почтовый\s+дайджест', low):
+        return [_step('mail-digest')]
+    return []
+
+
+def code_plan(text):
+    """«напиши скрипт, который …» (workspace only, never run) / «объясни ошибку …»."""
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    m = re.fullmatch(r'(?:напиши|создай|сгенерируй)\s+(?:мне\s+)?(?:скрипт|программу|код)'
+                     r'(?:\s+(?:который|которая|для))?[:,]?\s+(.{2,500})', raw, re.I)
+    if m:
+        return [_step('code-write', spec=m.group(1).strip(' «»"'))]
+    m = re.fullmatch(r'(?:объясни|разъясни)\s+(?:мне\s+)?(?:ошибку|код|этот\s+код|эту\s+ошибку)[:,]?\s+(.{2,2000})',
+                     raw, re.I) or \
+        re.fullmatch(r'что\s+значит\s+(?:ошибка|код)[:,]?\s+(.{2,2000})', raw, re.I)
+    if m:
+        return [_step('code-explain', text=m.group(1).strip(' «»"'))]
+    return []
+
+
+def improve_plan(text):
+    """«предложи улучшения» / «чему тебе ещё научиться» — self-review report from the missed journal."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'(?:предложи|придумай)\s+(?:мне\s+)?улучшения|проведи\s+самоанализ|'
+                    r'проанализируй\s+(?:свои\s+)?промахи|чему\s+тебе\s+(?:ещ[её]\s+)?научиться|'
+                    r'над\s+чем\s+тебе\s+поработать', low):
+        return [_step('improve-report')]
+    return []
+
+
 HOME_WORDS = r'свет|ламп|люстр|торшер|подсветк|светильник|розетк|\bбра\b'
 
 
@@ -853,8 +930,9 @@ def understand(text):
     if rest != text and rest.strip():
         text = rest
     steps = reminder_plan(text) or briefing_plan(text) or weather_plan(text) or calendar_plan(text) or notes_plan(text) or \
-        money_plan(text) or voice_plan(text) or chinese_plan(text) or lists_plan(text) or mac_plan(text) or \
-        music_plan(text) or home_plan(text) or web_plan(text) or browser_plan(text) or \
+        idea_plan(text) or money_plan(text) or watch_plan(text) or voice_plan(text) or chinese_plan(text) or \
+        lists_plan(text) or mac_plan(text) or scan_plan(text) or mail_plan(text) or code_plan(text) or \
+        improve_plan(text) or music_plan(text) or home_plan(text) or web_plan(text) or browser_plan(text) or \
         docs_merge_plan(text) or apps_plan(text)
     if steps:
         return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
@@ -980,6 +1058,13 @@ NAMES = {'status': 'показать статус', 'audit': 'показать �
          'money-list': 'показать расходы', 'money-remove': 'удалить последний расход',
          'profile-persona': 'сменить стиль общения',
          'voice-set': 'сменить голос',
+         'scan-inbox': 'обработать сканы с телефона (OCR, раскладка, чеки в расходы)',
+         'watch-add': 'следить за ценой/темой', 'watch-list': 'показать отслеживание',
+         'watch-remove': 'перестать следить', 'watch-check': 'проверить отслеживание',
+         'idea-add': 'записать мысль', 'idea-list': 'показать записанные мысли',
+         'mail-digest': 'обзор непрочитанной почты',
+         'code-write': 'написать скрипт в рабочую область (без запуска)', 'code-explain': 'объяснить ошибку или код',
+         'improve-report': 'предложить улучшения по журналу промахов',
          'web-search': 'найти ссылки в интернете', 'web-open': 'открыть сайт в браузере',
          'web-open-result': 'открыть ссылку из найденного', 'web-site-search': 'искать на сайте в браузере',
          'web-download': 'скачать файл в Загрузки (с отменой)', 'web-save': 'сохранить ответ в Документы (с отменой)'}
