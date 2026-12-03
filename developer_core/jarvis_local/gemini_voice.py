@@ -53,6 +53,7 @@ INLINE_STYLE = 'Say in a calm, warm, low British butler voice, slightly faster t
 REST_S = 1800  # a model that answered 429 is skipped for half an hour
 # offline fallback: frequent replies pre-recorded with the local Qwen3-TTS voice (qwen_bank.py)
 LOCAL_BANK = Path.home() / 'Documents' / 'Codex' / 'JARVIS-my-voice' / 'local_voice' / 'bank'
+PREF_FILE = ROOT / 'voice-pref.json'  # the voice chosen by a voice command survives restarts
 
 
 class KeyStore:
@@ -130,6 +131,39 @@ def pcm_to_wav(pcm, rate=24000):
     return buf.getvalue()
 
 
+def load_pref():
+    """The voice chosen by a voice command survives restarts; returns (voice, effect) or None."""
+    try:
+        data = json.loads(PREF_FILE.read_text(encoding='utf-8'))
+        if isinstance(data, dict) and data.get('voice') in VOICES:
+            effect = data.get('effect')
+            return data['voice'], effect if effect is None or effect in voice_dsp.FILM else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def ask_voice_server(voice, port=10791, transport=http.client.HTTPConnection):
+    """Ask the running voice server (this Mac only) to switch the voice; returns the server reply."""
+    conn = transport('127.0.0.1', port, timeout=10)
+    try:
+        conn.request('POST', '/voice', body=json.dumps({'voice': voice}).encode('utf-8'),
+                     headers={'Content-Type': 'application/json'})
+        r = conn.getresponse()
+        raw = r.read(100_001)
+        try:
+            out = json.loads(raw)
+        except ValueError:
+            out = {}
+        if r.status != 200:
+            raise Denied('Voice server: HTTP %d %s' % (r.status, str(out.get('error', ''))[:120]))
+        return out
+    except (OSError, http.client.HTTPException) as exc:
+        raise Denied('Voice server is not running: ' + type(exc).__name__) from None
+    finally:
+        conn.close()
+
+
 def piper_local(text):
     """Local Piper 'Denis' voice (verified worker, CPU, no network), any length up to MAX_TEXT."""
     import numpy as np
@@ -184,6 +218,7 @@ class GeminiVoice:
         self.bank = Path(bank) if bank else None
         self.local = local  # text -> (samples, rate): the offline Piper voice (serve passes piper_local)
         self.lock = threading.Lock()
+        self.start = (voice, effect)  # 'default' restores this pair
         self.rest_file = self.cache / 'resting.json'  # survives restarts: no 4 refused requests per restart
         try:
             self.resting = {k: float(v) for k, v in json.loads(self.rest_file.read_text(encoding='utf-8')).items()}
@@ -240,6 +275,29 @@ class GeminiVoice:
                 os.replace(tmp, hit)
             chunks += [voice_dsp.wav_to_array(raw)[0], gap]
         return voice_dsp.to_wav(np.concatenate(chunks[:-1]), voice_dsp.RATE)
+
+    def set_voice(self, voice, effect='__keep__'):
+        """Runtime voice switch (the phone/voice command); 'default' restores the startup voice. Persisted."""
+        with self.lock:
+            if voice == 'default':
+                voice, effect = self.start
+                try:
+                    PREF_FILE.unlink()
+                except OSError:
+                    pass
+            else:
+                if voice not in VOICES:
+                    raise Denied('Unknown Gemini voice: %s' % voice)
+                if effect == '__keep__':
+                    effect = self.effect
+                if effect is not None and effect not in voice_dsp.FILM:
+                    raise Denied('Unknown voice effect: %s' % effect)
+                try:
+                    PREF_FILE.write_text(json.dumps({'voice': voice, 'effect': effect}), encoding='utf-8')
+                except OSError:
+                    pass
+            self.voice, self.effect = voice, effect
+        return {'status': 'PASS', 'style': self.style}
 
     @property
     def style(self):
@@ -351,6 +409,9 @@ def main(argv=None):
             print('OK', i, name.strip(), flush=True)
         return 0
     from .voice_server import build, prewarm_phrases
+    pref = load_pref()  # a voice chosen by a voice command wins over the command line
+    if pref:
+        a.voice, a.effect = pref[0], pref[1] or 'none'
     voice = GeminiVoice(a.voice, effect=None if a.effect == 'none' else a.effect, local=piper_local)
     # load the Piper model now (~5 s) so the first answer from the phone does not wait for it
     threading.Thread(target=lambda: _piper_once('Готов.'), daemon=True).start()
