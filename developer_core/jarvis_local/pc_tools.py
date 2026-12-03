@@ -16,6 +16,7 @@ import secrets
 import shutil
 import subprocess
 import time
+from . import platforms
 from .session import Denied
 
 ES = [Path(os.environ.get('LOCALAPPDATA', '')) / 'Microsoft' / 'WinGet' / 'Links' / 'es.exe',
@@ -28,6 +29,15 @@ SENSITIVE = re.compile(
     r'\\appdata\\roaming\\mozilla\\firefox\\profiles\\|\\microsoft\\credentials\\|\\microsoft\\protect\\|'
     r'\.telegram-dev|\.sony-dev|\.mobile-dev|credentials?[^\\]*\.(bin|json)$|client_secret|api_keys\.json|'
     r'\.(pem|key|pfx|p12|kdbx|ovpn)$|\\\.jarvis_local\\|\\config\\certs\\|wallet)', re.I)
+SENSITIVE_POSIX = re.compile(  # the same idea for macOS/Linux paths (forward slashes)
+    r'(/\.ssh/|/\.gnupg/|/\.config/(google-chrome|chromium|BraveSoftware|yandex)/|/Library/Application Support/'
+    r'(Google/Chrome|Microsoft Edge|BraveSoftware|Yandex)/|/Library/Keychains/|/\.mozilla/firefox/|'
+    r'\.telegram-dev|\.sony-dev|\.mobile-dev|credentials?[^/]*\.(bin|json)$|client_secret|api_keys\.json|'
+    r'\.(pem|key|pfx|p12|kdbx|ovpn)$|/\.jarvis_local/|/config/certs/|wallet)', re.I)
+
+
+def sensitive(path):
+    return bool(SENSITIVE.search(path) or SENSITIVE_POSIX.search(path))
 
 
 def es_path():
@@ -47,12 +57,14 @@ class PCTools:
         self.outbox.mkdir(exist_ok=True)
         self.last_file = ws.state / 'pc_last_search.json'
 
-    # ---- 7: Everything search + one-time send ----
+    # ---- 7: Everything search (Windows) / Spotlight (macOS) + one-time send ----
     def find(self, query, limit=10):
         if not isinstance(query, str) or not 2 <= len(query.strip()) <= 100 or any(c in query for c in '"|<>\x00'):
             raise Denied('Поисковый запрос: 2..100 символов, без кавычек')
         es = es_path()
         if es is None:
+            if platforms.IS_MACOS:
+                return self._find_spotlight(query, limit)
             raise Denied('Everything не установлен')
         argv = [str(es), '-n', str(limit * 3), '-sort', 'date-modified-descending', query.strip()]
         p = self.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8', errors='replace', timeout=15)
@@ -67,8 +79,21 @@ class PCTools:
                                    component='Everything client', action='started -startup', rollback=[])
         if p.returncode:
             raise Denied('Поиск Everything не удался (служба Everything запущена?)')
-        files = [line.strip() for line in p.stdout.splitlines() if line.strip()]
-        files = [f for f in files if not SENSITIVE.search(f)][:limit]
+        return self._found(p.stdout.splitlines(), query, limit)
+
+    def _find_spotlight(self, query, limit=10):
+        """macOS: instant file NAME search through Spotlight (mdfind); no file contents read."""
+        if shutil.which('mdfind') is None:
+            raise Denied('Spotlight (mdfind) недоступен')
+        p = self.run(['mdfind', '-name', query.strip()], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                     encoding='utf-8', errors='replace', timeout=15)
+        if p.returncode:
+            raise Denied('Поиск Spotlight не удался')
+        return self._found(p.stdout.splitlines(), query, limit)
+
+    def _found(self, lines, query, limit):
+        files = [line.strip() for line in lines if line.strip()]
+        files = [f for f in files if not sensitive(f)][:limit]
         self.last_file.write_text(json.dumps(files, ensure_ascii=False), encoding='utf-8')
         self.ws.journal.record('pc-find', 'PASS', query=query[:100], hits=len(files), rollback=[])
         if not files:
@@ -100,7 +125,7 @@ class PCTools:
         if type(index) is not int or not 1 <= index <= len(files):
             raise Denied('Нет файла с таким номером')
         path = Path(files[index - 1])
-        if SENSITIVE.search(str(path)) or path.is_symlink() or not path.is_file():
+        if sensitive(str(path)) or path.is_symlink() or not path.is_file():
             raise Denied('Этот файл отправить нельзя')
         if path.stat().st_size > MAX_SEND:
             raise Denied('Файл больше 50 МБ')
@@ -112,27 +137,14 @@ class PCTools:
     def _clip(self):
         if self.clipboard:
             return self.clipboard
-        import win32clipboard
-        import win32con
 
-        class Win:
+        class Clip:  # win32clipboard on Windows, pbpaste/pbcopy on macOS (platforms.py)
             def get(self):
-                win32clipboard.OpenClipboard()
-                try:
-                    if not win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
-                        return ''
-                    return win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
-                finally:
-                    win32clipboard.CloseClipboard()
+                return platforms.clipboard_get() or ''
 
             def set(self, text):
-                win32clipboard.OpenClipboard()
-                try:
-                    win32clipboard.EmptyClipboard()
-                    win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, text)
-                finally:
-                    win32clipboard.CloseClipboard()
-        return Win()
+                platforms.clipboard_set(text)
+        return Clip()
 
     def clip_get(self):
         text = self._clip().get() or ''

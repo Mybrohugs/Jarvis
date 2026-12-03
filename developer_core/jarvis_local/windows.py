@@ -22,6 +22,9 @@ CREATE_NO_WINDOW = 0x08000000
 
 
 def powershell():
+    if os.name != 'nt':
+        from .platforms import Unsupported
+        raise Unsupported('PowerShell UI automation is Windows-only (macOS: TextEdit/Apps flows)')
     return str(Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe')
 
 
@@ -86,7 +89,8 @@ class WindowsOperator:
         if self.inspect()['status'] == 'PASS':
             raise Denied('A test window is already open')
         proc = subprocess.Popen([powershell(), '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File',
-                                 str(self._script('TestWindow.ps1'))], creationflags=CREATE_NO_WINDOW,
+                                 str(self._script('TestWindow.ps1'))],
+                                creationflags=CREATE_NO_WINDOW if os.name == 'nt' else 0,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self._pidfile().write_text(json.dumps({'pid': proc.pid}), encoding='utf-8')
         self.ws.journal.record('windows-test-window-open', 'PASS', pid=proc.pid, rollback=[])
@@ -94,6 +98,8 @@ class WindowsOperator:
 
     def close_test_window(self):
         """Closes only the PowerShell process this tool started for the test window."""
+        if os.name != 'nt':
+            raise Denied('Windows only')
         try:
             pid = int(json.loads(self._pidfile().read_text(encoding='utf-8'))['pid'])
         except (OSError, ValueError, KeyError):

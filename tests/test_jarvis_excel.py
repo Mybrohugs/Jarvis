@@ -63,7 +63,7 @@ class ExcelTests(unittest.TestCase):
         rows = self.rows(self.desk / 'Расходы.xlsx')
         self.assertEqual(rows[0], ['Дата', 'Сумма', 'Категория'])
         self.assertEqual(rows[1], [datetime.datetime(2026, 10, 29), 500, 'еда'])
-        self.assertEqual(self.opened, [str(self.desk / 'Расходы.xlsx')])
+        self.assertEqual(self.opened, [str((self.desk / 'Расходы.xlsx').resolve())])  # paths are canonicalised
         self.assertTrue(out['completed'][2]['result']['verified'])
 
     def test_column_math_and_find(self):

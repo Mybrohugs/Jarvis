@@ -49,6 +49,12 @@ class YandexTests(unittest.TestCase):
         self.router = UnifiedTaskRouter(TrustedLocalSession.phone_allowlist(ALLOWED), self.tmp.name)
         self.api = FakeYandex()
         self.router._yandex = YandexHome(FakeKeys(), self.api)
+        # intent.home_plan asks whether a smart home is configured at all ("доброе утро" falls back
+        # to the day briefing when it is not); in these tests it always is.
+        from unittest import mock
+        patcher = mock.patch('developer_core.jarvis_local.intent._yandex_configured', lambda: True)
+        self.addCleanup(patcher.stop)
+        patcher.start()
 
     def run_phrase(self, phrase):
         step = understand(phrase)['steps'][0]

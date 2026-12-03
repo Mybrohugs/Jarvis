@@ -7,12 +7,14 @@ from __future__ import annotations
 import datetime
 import http.client
 import json
+from pathlib import Path
 import shutil
 import subprocess
 import time
+from . import platforms
 
-TAILSCALE = r'C:\Program Files\Tailscale\tailscale.exe'
-START = r'scripts\jarvis_phone_start.ps1'
+TAILSCALE = platforms.tailscale_cli()
+START = platforms.start_script()
 
 
 def _http_ok(port, path, timeout=3):
@@ -33,11 +35,19 @@ def _ollama_models():
         c.close()
 
 
+def _funnel_host():
+    try:
+        return json.loads((Path(__file__).resolve().parents[2] / '.jarvis-local.json')
+                          .read_text(encoding='utf-8')).get('tailnet_host') or ''
+    except (OSError, ValueError):
+        return ''
+
+
 class Doctor:
     def __init__(self, router, run=subprocess.run, http_ok=_http_ok, clock=time.time, models=_ollama_models,
                  keys=None):
         self.r, self.run, self.http_ok, self.clock, self.models = router, run, http_ok, clock, models
-        self.keys = keys  # {'Gemini': bool, ...}; None = look at the real DPAPI key files
+        self.keys = keys  # {'Gemini': bool, ...}; None = look at the real key store
 
     def _check(self, name, fn):
         try:
@@ -47,6 +57,8 @@ class Doctor:
         return {'name': name, 'status': status, 'detail': detail, 'fix': fix}
 
     def v8(self):
+        if not platforms.IS_WINDOWS:  # the V9 bridge lives in the full Windows JARVIS DEV tree
+            return 'WARN', 'V8 + Office: мост Windows-ПК, на macOS не применим', None
         cap = self.r.files.capability()
         return ('PASS' if cap['v8_available'] and cap['office_worker_ready'] else 'FAIL',
                 'V8 + Office: ' + ('готов' if cap['v8_available'] else str(cap.get('reason'))), None)
@@ -62,7 +74,10 @@ class Doctor:
             len(entries), len(recent), len(bad), corrupt), None
 
     def tv(self):
-        state = self.r.media.tv.state()
+        try:
+            state = self.r.media.tv.state()
+        except ModuleNotFoundError:  # the Sony bridge is not part of this device (e.g. the Mac port)
+            return 'WARN', 'телевизор: модуль не установлен на этом устройстве', None
         return 'PASS', 'ТВ: %s' % ('включён, громкость %s' % state.get('volume') if state['power'] == 'active'
                                    else 'в режиме ожидания'), None
 
@@ -81,9 +96,24 @@ class Doctor:
         return 'FAIL', 'исполнитель команд телефона не отвечает', 'запустите ' + START
 
     def tailscale(self):
-        p = self.run([TAILSCALE, 'status', '--json'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                     encoding='utf-8', errors='replace', timeout=10)
-        data = json.loads(p.stdout or '{}')
+        # Funnel first: public DNS answers for the ts.net name only while Funnel is on, and this
+        # check works under launchd too — the Tailscale CLI dies there with 'GUI failed to start'.
+        host = _funnel_host()
+        if host:
+            try:
+                d = self.run(['dig', '+short', '@1.1.1.1', host, 'A'], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, encoding='utf-8', errors='replace', timeout=10)
+                ips = [l.strip() for l in (d.stdout or '').splitlines() if l.strip()]
+                if any(ip[0].isdigit() and not ip.startswith('100.') for ip in ips):
+                    return 'PASS', 'Tailscale: работает, панель доступна через Funnel', None
+            except Exception:
+                pass
+        try:
+            p = self.run([TAILSCALE, 'status', '--json'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         encoding='utf-8', errors='replace', timeout=10)
+            data = json.loads(p.stdout or '{}')
+        except Exception:
+            return 'WARN', 'Tailscale: не удалось проверить статус', None
         if data.get('BackendState') != 'Running':
             return 'FAIL', 'Tailscale: ' + str(data.get('BackendState')), 'откройте Tailscale и войдите'
         peers = [v for v in (data.get('Peer') or {}).values() if v.get('OS') == 'iOS']
@@ -91,8 +121,10 @@ class Doctor:
         return ('PASS' if online else 'WARN'), 'Tailscale: работает, iPhone %s' % ('в сети' if online else 'не в сети'), None
 
     def disk(self):
-        free = shutil.disk_usage('C:\\').free / 2 ** 30
-        return ('PASS' if free > 20 else 'WARN'), 'свободно на C: %.0f ГБ' % free, None
+        root = 'C:\\' if platforms.IS_WINDOWS else '/'
+        free = shutil.disk_usage(root).free / 2 ** 30
+        label = 'C:' if platforms.IS_WINDOWS else '/'
+        return ('PASS' if free > 20 else 'WARN'), 'свободно на %s %.0f ГБ' % (label, free), None
 
     def push(self):
         n = len(self.r.push.subscriptions()) if hasattr(self.r, 'push') else 0
@@ -117,8 +149,10 @@ class Doctor:
         if keys is None:
             from .claude_writer import keys as claude_keys
             from .gemini_voice import KeyStore
+            from .llm_planner import _deepseek_keys as deepseek_keys
             from .slide_images import pexels_keys
             keys = {'Gemini (голос)': KeyStore().configured(), 'Claude (выступления)': claude_keys().configured(),
+                    'DeepSeek (резервный мозг)': deepseek_keys().configured(),
                     'Pexels (фото для слайдов)': pexels_keys().configured()}
         missing = [k for k, ok in keys.items() if not ok]
         return ('PASS' if not missing else 'WARN'), ('ключи: все на месте' if not missing else
@@ -149,15 +183,20 @@ class Doctor:
 
     def office_tools(self):
         """Word (for 'сохрани в pdf') and the OCRmyPDF image (for 'распознай pdf')."""
-        import winreg
-        try:
-            winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r'Word.Application\CurVer'))
-            word = True
-        except OSError:
-            word = False
+        if platforms.IS_WINDOWS:
+            import winreg
+            try:
+                winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r'Word.Application\CurVer'))
+                word = True
+            except OSError:
+                word = False
+        elif platforms.IS_MACOS:
+            word = Path('/Applications/Microsoft Word.app').is_dir() or \
+                shutil.which('soffice') is not None
+        else:
+            word = shutil.which('soffice') is not None or shutil.which('libreoffice') is not None
         from .docs_ops import OCR_IMAGE
-        docker = shutil.which('docker') or r'%s\Programs\DockerDesktop\resources\bin\docker.exe' % __import__('os').environ.get(
-            'LOCALAPPDATA', '')
+        docker = str(platforms.docker_cli())
         try:
             ocr = self.run([docker, 'image', 'inspect', OCR_IMAGE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=15).returncode == 0
@@ -167,7 +206,7 @@ class Doctor:
         if not missing:
             return 'PASS', 'документы: Word и распознавание сканов готовы', None
         return 'WARN', 'документы: нет ' + ', '.join(missing), (
-            'docker build -t jarvis-ocrmypdf Documents\\Codex\\JARVIS-addons\\ocrmypdf' if not ocr else None)
+            'docker build -t jarvis-ocrmypdf <путь-к-JARVIS-addons>/ocrmypdf' if not ocr else None)
 
     def web_apps(self):
         """Owner's own web apps on this PC: Open WebUI (chat with local models), Paperless (document archive)."""
@@ -183,15 +222,18 @@ class Doctor:
         return 'WARN', 'не отвечает: ' + ', '.join(down), 'запустите Docker Desktop'
 
     def report(self):
-        checks = [self._check('V8/Office', self.v8), self._check('Журнал', self.journal),
-                  self._check('Телевизор', self.tv), self._check('Шлюз iPhone', self.service(10790, 'шлюз iPhone')),
-                  self._check('Голос', self.service(10791, 'голосовой сервер')),
-                  self._check('Исполнитель', self.executor), self._check('Tailscale', self.tailscale),
-                  self._check('Диск', self.disk), self._check('Уведомления', self.push),
-                  self._check('Поиск', self.search), self._check('Модели', self.local_models),
-                  self._check('Ключи', self.cloud_keys), self._check('Умный дом', self.smart_home),
-                  self._check('Распознавание речи', self.speech_recognition),
-                  self._check('Документы', self.office_tools), self._check('Веб-приложения', self.web_apps)]
+        checks = []
+        if platforms.IS_WINDOWS:  # the V9 bridge and the Sony TV are parts of the Windows tree only
+            checks += [self._check('V8/Office', self.v8), self._check('Телевизор', self.tv)]
+        checks += [self._check('Журнал', self.journal),
+                   self._check('Шлюз iPhone', self.service(10790, 'шлюз iPhone')),
+                   self._check('Голос', self.service(10791, 'голосовой сервер')),
+                   self._check('Исполнитель', self.executor), self._check('Tailscale', self.tailscale),
+                   self._check('Диск', self.disk), self._check('Уведомления', self.push),
+                   self._check('Поиск', self.search), self._check('Модели', self.local_models),
+                   self._check('Ключи', self.cloud_keys), self._check('Умный дом', self.smart_home),
+                   self._check('Распознавание речи', self.speech_recognition),
+                   self._check('Документы', self.office_tools), self._check('Веб-приложения', self.web_apps)]
         fails = [c for c in checks if c['status'] == 'FAIL']
         warns = [c for c in checks if c['status'] == 'WARN']
         if not fails and not warns:

@@ -136,6 +136,9 @@ def main(argv=None):
         router = UnifiedTaskRouter(open_session(q.read_only), q.workspace, q.v8, q.v2)
         if q.command == 'ask':
             plan = understand_smart(q.text)
+            if plan['intent'] == 'unknown':
+                from . import missed
+                missed.record(router.ws, q.text, plan)  # weekly self-review reads these
             if plan['intent'] != 'plan' or q.plan_only:
                 print(json.dumps(plan, ensure_ascii=False, indent=2))
                 return 0 if plan['intent'] == 'plan' else 1

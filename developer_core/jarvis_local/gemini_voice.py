@@ -2,8 +2,9 @@
 
 Same HTTP contract as voice_server.py (127.0.0.1:10791, GET /health, POST /speak -> audio/wav),
 so the gateway, executor and voice loop need no changes. The API key is stored with Windows
-user DPAPI in <DEV>/.gemini-dev and is never printed or logged. Only the reply text JARVIS is
-about to say is sent to Google; replies are cached by text hash, so frequent phrases are sent once.
+user DPAPI in <DEV>/.gemini-dev (the macOS Keychain on a Mac) and is never printed or logged.
+Only the reply text JARVIS is about to say is sent to Google; replies are cached by text hash,
+so frequent phrases are sent once.
 
   python -m developer_core.jarvis_local.gemini_voice set-key        (asks for the key, hidden input)
   python -m developer_core.jarvis_local.gemini_voice samples        (renders voice samples)
@@ -38,7 +39,7 @@ DEFAULT_EFFECT = 'robot-3'  # film-assistant polish + strong machine timbre, cho
 VOICES = ('Charon', 'Orus', 'Iapetus', 'Algenib', 'Rasalgethi', 'Sadaltager', 'Gacrux', 'Schedar',
           'Alnilam', 'Enceladus', 'Umbriel', 'Achird', 'Algieba', 'Fenrir', 'Puck', 'Kore')
 STYLE = ('Спокойный, вежливый и уверенный британский дворецкий-ассистент: ровный бархатный голос, '
-         'лёгкая ирония, без спешки, чёткая дикция.')
+         'лёгкая ирония, чёткая дикция, темп чуть быстрее обычного, без долгих пауз.')
 MAX_TEXT = 1000
 # Long answers (web answers are up to 900 chars) go to the local Piper voice: Gemini needs 7-13 s per
 # sentence and its free tier is ~10 phrases/day, so the phone heard one sentence and then silence.
@@ -48,10 +49,11 @@ LONG_TEXT = 250
 # only take the style as an instruction in front of the text.
 MODELS = (('gemini-3.8-flash-tts', True), ('gemini-3.8-flash-lite-tts', True),
           ('gemini-3.1-flash-tts-preview', False), ('gemini-2.5-flash-preview-tts', False))
-INLINE_STYLE = 'Say in a calm, warm, low British butler voice, in Russian: '
+INLINE_STYLE = 'Say in a calm, warm, low British butler voice, slightly faster than usual, in Russian: '
 REST_S = 1800  # a model that answered 429 is skipped for half an hour
 # offline fallback: frequent replies pre-recorded with the local Qwen3-TTS voice (qwen_bank.py)
 LOCAL_BANK = Path.home() / 'Documents' / 'Codex' / 'JARVIS-my-voice' / 'local_voice' / 'bank'
+PREF_FILE = ROOT / 'voice-pref.json'  # the voice chosen by a voice command survives restarts
 
 
 class KeyStore:
@@ -63,17 +65,9 @@ class KeyStore:
         key = re.sub(r'[\x00-\x20\x7f]', '', key or '')  # Ctrl+V in a hidden prompt adds control chars
         if not re.fullmatch(r'[\x21-\x7e]{20,300}', key):
             raise Denied('This does not look like a %s API key (%d characters after cleanup)' % (self.service, len(key)))
-        import win32crypt
-        self.root.mkdir(parents=True, exist_ok=True)
-        blob = win32crypt.CryptProtectData(key.encode(), self.label, None, None, None, 1)
-        tmp = self.root / (self.name + '.' + secrets.token_hex(8) + '.bin')
-        try:
-            with tmp.open('xb') as stream:
-                stream.write(blob)
-            os.replace(tmp, self.path)
-        finally:
-            tmp.unlink(missing_ok=True)
-        return {'status': 'SAVED', 'storage': 'WINDOWS_USER_DPAPI'}
+        from . import platforms
+        storage = platforms.protect_data(key, self.label, self.path)
+        return {'status': 'SAVED', 'storage': storage}
 
     def configured(self):
         return self.path.is_file()
@@ -81,11 +75,11 @@ class KeyStore:
     def load(self):
         if not self.path.is_file() or self.path.stat().st_size > 65536:
             raise Denied('%s key is not configured: run set-key' % self.service)
-        import win32crypt
+        from . import platforms
         try:
-            return win32crypt.CryptUnprotectData(self.path.read_bytes(), None, None, None, 1)[1].decode()
+            return platforms.unprotect_data(self.path, self.label)
         except Exception:
-            raise Denied('Cannot unlock the %s key for this Windows user' % self.service) from None
+            raise Denied('Cannot unlock the %s key for this OS user' % self.service) from None
 
 
 def _https(path, body, key):
@@ -135,6 +129,39 @@ def pcm_to_wav(pcm, rate=24000):
         w.setframerate(rate)
         w.writeframes(pcm)
     return buf.getvalue()
+
+
+def load_pref():
+    """The voice chosen by a voice command survives restarts; returns (voice, effect) or None."""
+    try:
+        data = json.loads(PREF_FILE.read_text(encoding='utf-8'))
+        if isinstance(data, dict) and data.get('voice') in VOICES:
+            effect = data.get('effect')
+            return data['voice'], effect if effect is None or effect in voice_dsp.FILM else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def ask_voice_server(voice, port=10791, transport=http.client.HTTPConnection):
+    """Ask the running voice server (this Mac only) to switch the voice; returns the server reply."""
+    conn = transport('127.0.0.1', port, timeout=10)
+    try:
+        conn.request('POST', '/voice', body=json.dumps({'voice': voice}).encode('utf-8'),
+                     headers={'Content-Type': 'application/json'})
+        r = conn.getresponse()
+        raw = r.read(100_001)
+        try:
+            out = json.loads(raw)
+        except ValueError:
+            out = {}
+        if r.status != 200:
+            raise Denied('Voice server: HTTP %d %s' % (r.status, str(out.get('error', ''))[:120]))
+        return out
+    except (OSError, http.client.HTTPException) as exc:
+        raise Denied('Voice server is not running: ' + type(exc).__name__) from None
+    finally:
+        conn.close()
 
 
 def piper_local(text):
@@ -191,6 +218,7 @@ class GeminiVoice:
         self.bank = Path(bank) if bank else None
         self.local = local  # text -> (samples, rate): the offline Piper voice (serve passes piper_local)
         self.lock = threading.Lock()
+        self.start = (voice, effect)  # 'default' restores this pair
         self.rest_file = self.cache / 'resting.json'  # survives restarts: no 4 refused requests per restart
         try:
             self.resting = {k: float(v) for k, v in json.loads(self.rest_file.read_text(encoding='utf-8')).items()}
@@ -220,6 +248,57 @@ class GeminiVoice:
                         pass
         raise last or Denied('Gemini: every voice model is resting (daily quota)')
 
+    def _generate_long(self, text):
+        """Long answer when no local voice is installed: Gemini too, chunked per sentence with
+        0.2 s gaps. Every chunk is cached separately, so repeated phrases cost no quota."""
+        import numpy as np
+        parts, cur = [], ''
+        for sentence in re.findall(r'[^.!?…]+[.!?…]*\s*', text) or [text]:
+            if cur and len(cur) + len(sentence) > 450:
+                parts.append(cur)
+                cur = ''
+            cur += sentence
+        if cur.strip():
+            parts.append(cur)
+        gap = np.zeros(int(voice_dsp.RATE * 0.2))
+        chunks = []
+        for part in parts:
+            part = part.strip()[:500]
+            hit = self._hit(part)
+            if hit.is_file():
+                raw = hit.read_bytes()
+            else:
+                with self.lock:
+                    raw = self._generate(part)
+                tmp = hit.with_suffix('.tmp')
+                tmp.write_bytes(raw)
+                os.replace(tmp, hit)
+            chunks += [voice_dsp.wav_to_array(raw)[0], gap]
+        return voice_dsp.to_wav(np.concatenate(chunks[:-1]), voice_dsp.RATE)
+
+    def set_voice(self, voice, effect='__keep__'):
+        """Runtime voice switch (the phone/voice command); 'default' restores the startup voice. Persisted."""
+        with self.lock:
+            if voice == 'default':
+                voice, effect = self.start
+                try:
+                    PREF_FILE.unlink()
+                except OSError:
+                    pass
+            else:
+                if voice not in VOICES:
+                    raise Denied('Unknown Gemini voice: %s' % voice)
+                if effect == '__keep__':
+                    effect = self.effect
+                if effect is not None and effect not in voice_dsp.FILM:
+                    raise Denied('Unknown voice effect: %s' % effect)
+                try:
+                    PREF_FILE.write_text(json.dumps({'voice': voice, 'effect': effect}), encoding='utf-8')
+                except OSError:
+                    pass
+            self.voice, self.effect = voice, effect
+        return {'status': 'PASS', 'style': self.style}
+
     @property
     def style(self):
         return '%s/%s' % (self.voice, self.effect or 'clean')
@@ -240,6 +319,8 @@ class GeminiVoice:
             data = hit.read_bytes()
         elif (local or len(text) > LONG_TEXT) and self.local is not None:
             return self._finish(*self.local(text))
+        elif len(text) > LONG_TEXT:  # no local voice here: stay in the same Gemini voice, chunked
+            data = self._generate_long(text)
         else:
             try:
                 with self.lock:
@@ -268,15 +349,11 @@ class GeminiVoice:
 
 def take_clipboard():
     """Read the copied key and clear the clipboard so it does not linger there."""
-    import win32clipboard
-    win32clipboard.OpenClipboard()
-    try:
-        text = win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT)
-        win32clipboard.EmptyClipboard()
-    except TypeError:
-        raise Denied('Clipboard has no text: copy the key first') from None
-    finally:
-        win32clipboard.CloseClipboard()
+    from . import platforms
+    text = platforms.clipboard_get()
+    if not text:
+        raise Denied('Clipboard has no text: copy the key first')
+    platforms.clipboard_set('')
     return text
 
 
@@ -332,6 +409,9 @@ def main(argv=None):
             print('OK', i, name.strip(), flush=True)
         return 0
     from .voice_server import build, prewarm_phrases
+    pref = load_pref()  # a voice chosen by a voice command wins over the command line
+    if pref:
+        a.voice, a.effect = pref[0], pref[1] or 'none'
     voice = GeminiVoice(a.voice, effect=None if a.effect == 'none' else a.effect, local=piper_local)
     # load the Piper model now (~5 s) so the first answer from the phone does not wait for it
     threading.Thread(target=lambda: _piper_once('Готов.'), daemon=True).start()

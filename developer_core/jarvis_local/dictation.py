@@ -32,30 +32,18 @@ def load_dictionary(state_dir):
 
 
 def _get_clip():
-    import win32clipboard
-    win32clipboard.OpenClipboard()
-    try:
-        return win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT)
-    except TypeError:
-        return None
-    finally:
-        win32clipboard.CloseClipboard()
+    from . import platforms
+    return platforms.clipboard_get()
 
 
 def _set_clip(text):
-    import win32clipboard
-    win32clipboard.OpenClipboard()
-    try:
-        win32clipboard.EmptyClipboard()
-        if text is not None:
-            win32clipboard.SetClipboardText(text, win32clipboard.CF_UNICODETEXT)
-    finally:
-        win32clipboard.CloseClipboard()
+    from . import platforms
+    platforms.clipboard_set(text)
 
 
 def _ctrl_v():
-    import keyboard
-    keyboard.send('ctrl+v')
+    from . import platforms
+    platforms.send_combo('ctrl+v' if platforms.IS_WINDOWS else 'command+v')
 
 
 def paste(text, get_clip=_get_clip, set_clip=_set_clip, send=_ctrl_v, sleep=time.sleep):

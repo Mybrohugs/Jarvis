@@ -90,9 +90,10 @@ def _default_fetch(url, timeout=30):
 
 
 class WebOps:
-    def __init__(self, ws, start=os.startfile, titles=window_titles, sleep=time.sleep, search=None, fetch=None,
+    def __init__(self, ws, start=None, titles=window_titles, sleep=time.sleep, search=None, fetch=None,
                  explorer=None):
-        self.ws, self.start, self.titles, self.sleep = ws, start, titles, sleep
+        from . import platforms
+        self.ws, self.start, self.titles, self.sleep = ws, start or platforms.open_path, titles, sleep
         self._search = search
         self.fetch = fetch or _default_fetch
         self.explorer = explorer or Explorer(ws)

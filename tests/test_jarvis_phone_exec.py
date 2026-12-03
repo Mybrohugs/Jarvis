@@ -104,6 +104,23 @@ class PhoneExecTests(unittest.TestCase):
         self.assertTrue(reply['queued'])
         self.assertEqual(self.fake.s['volume'], 30)
 
+    def test_doctor_validate(self):
+        from developer_core.jarvis_local.phone_executor import validate
+        self.assertEqual(validate({'task': 'doctor', 'args': {}}), ('doctor', {}))
+        with self.assertRaises(Denied):
+            validate({'task': 'doctor', 'args': {'x': 1}})
+
+    def test_doctor_runs_from_phone(self):
+        router = UnifiedTaskRouter(TrustedLocalSession.phone_allowlist(('doctor',)), self.router.ws.root)
+        ex = PhoneExecutor(self.router.ws.root, router=router, clock=lambda: self.t[0],
+                           chat=lambda m: '{"intent":"plan","steps":[{"task":"doctor","args":{}}],"summary":"проверка"}')
+        item = self.q.add('продиагностируй себя', interpret=True)
+        ex.tick()
+        done = self.q.get(item['id'])
+        self.assertEqual(done['status'], 'done')
+        self.assertTrue(done['speech'].startswith(('Все системы в норме', 'Системы работают', 'Требуют внимания')),
+                        done['speech'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -357,6 +357,16 @@ def profile_plan(text):
         return [_step('profile-style', style='short')]
     if re.fullmatch(r'(?:отвечай|говори) (?:подробнее|подробно|развёрнуто|развернуто)', low):
         return [_step('profile-style', style='detailed')]
+    # Assistant personas: a named communication style the user can switch by voice.
+    if re.fullmatch(r'(?:говори|общайся|отвечай|будь)\s+(?:как|в\s+режиме)\s+учител\w+|режим\s+учителя|'
+                    r'включи\s+режим\s+учителя', low):
+        return [_step('profile-persona', name='teacher')]
+    if re.fullmatch(r'(?:говори|общайся|отвечай|будь)\s+(?:как|в\s+режиме)\s+делов\w+\s+помощник\w*|'
+                    r'режим\s+делов\w+(?:\s+помощник\w+)?|деловой\s+режим', low):
+        return [_step('profile-persona', name='formal')]
+    if re.fullmatch(r'(?:верни\s+)?обычн\w+\s+режим|режим\s+джарвиса|(?:говори|общайся|отвечай)\s+как\s+обычно|'
+                    r'верни\s+обычный\s+стиль', low):
+        return [_step('profile-persona', name='default')]
     for pattern, kind in PROFILE_RULES:
         m = re.match(pattern, low)
         if m:
@@ -381,9 +391,11 @@ def reminder_plan(text):
 
 
 MUSIC_RULES = (
-    (r'^(?:поставь\s+)?(?:на\s+)?пауз[ауы]\b|останови\s+(?:музыку|видео|трек|песню)|^стоп\s+(?:музыка|видео)', 'pause'),
+    (r'^(?:поставь\s+)?(?:на\s+)?пауз[ауы]\b|^поставь\s+(?:музыку|трек|песню|видео)\s+на\s+пауз[ауы]\b'
+     r'|останови\s+(?:музыку|видео|трек|песню)|^стоп\s+(?:музыка|видео)', 'pause'),
     (r'^(?:продолжи|продолжай|играй\s+дальше|сними\s+с\s+паузы|сними\s+паузу|сними\s+с\s+пауз\w+)'
      r'|^включи\s+(?:музыку\s+)?дальше', 'play'),
+    (r'^включи\s+(?:музыку|трек|песню|что-нибудь)$|^музыку$|^давай\s+музыку$|^поставь\s+(?:музыку|трек|песню)$', 'play'),
     (r'\bследующ\w+\s*(?:трек|песн\w*|композици\w*|видео)?|^пропусти\b|^переключи\s+(?:трек|песню)', 'next'),
     (r'\bпредыдущ\w+\s*(?:трек|песн\w*|композици\w*|видео)?|^верни\s+(?:трек|песню)|^прошл\w+\s+(?:трек|песн\w*)',
      'previous'),
@@ -400,11 +412,360 @@ def music_plan(text):
     return []
 
 
+MUSIC_PLAY = re.compile(r'^(?:включи|поставь|вруби|запусти|дай)\s+(?:мне\s+)?'
+                        r'(?:трек|песню|песню\s+группы|музыку\s+в\s+стиле|композицию)?\s*(.{2,120})$', re.I)
+MUSIC_PLAY_STOP = re.compile(r'^(?:музыку|трек|песню|что-нибудь|что\s+нибудь|свет\w*|ламп\w*|телевизор|тв|'
+                             r'плейстейшн|playstation|приставк\w*|пс5|ps5)$', re.I)
+
+
+def music_web_plan(text):
+    """"включи Rammstein" / "поставь песню Нирваны" -> find on YouTube and play in the browser.
+
+    Deliberately after music_plan (pause/next/...) and refusing single device words, folders,
+    apps and "на ютубе ..." phrases (those belong to the home rules / browser site search)."""
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    m = MUSIC_PLAY.match(raw.lower())
+    if not m:
+        return []
+    query_raw = raw[m.start(1):m.end(1)].strip(' «»"')
+    query_low = query_raw.lower()
+    if not query_low or MUSIC_PLAY_STOP.match(query_low) or re.match(r'(?:на|в)\s+\S', query_low):
+        return []
+    # devices, scenes, volume and multi-action phrases belong to the home/media/clause rules
+    if re.search(HOME_WORDS + r'|плейстейшн|playstation|приставк|\bтв\b|телевизор|громкост|\bзвук\b|режим|'
+                 r'\b(?:и|потом|затем)\s+(?:поставь|включи|выключи|сделай)', query_low):
+        return []
+    from .apps import APPS, FOLDERS, SITES
+    if query_low in set(FOLDERS) | set(SITES) | set(APPS):
+        return []
+    return [_step('music-play', query=query_raw)]
+
+
+def lists_plan(text):
+    """Named lists: "добавь молоко в список покупок", "что в списке дел", "очисти список покупок"."""
+    from .lists import parse
+    t = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I)
+    low = t.lower().strip(' .!?')
+    if re.fullmatch(r'(?:какие|покажи)\s+(?:у меня\s+)?(?:есть\s+)?списки|мои списки', low):
+        return [_step('list-show', name='')]
+    parsed = parse(t)
+    if not parsed:
+        return []
+    if parsed['op'] == 'add':
+        return [_step('list-add', name=parsed['list'], item=parsed['item'])]
+    if parsed['op'] == 'show':
+        return [_step('list-show', name=parsed['list'])]
+    if parsed['op'] == 'remove':
+        return [_step('list-remove', name=parsed['list'], item=parsed['item'])]
+    return [_step('list-clear', name=parsed['list'])]
+
+
+def money_plan(text):
+    """Expense tracking: «запиши расход 500 на такси», «сколько я потратил за неделю».
+    Runs before the lists rules: «потратил 300 на еду» is money, not a list named «еdu»."""
+    from .money import period_of
+    t = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    low = t.lower()
+    m = re.fullmatch(r'(?:удали|убери|отмени)\s+последн\w+\s+расход', low)
+    if m:
+        return [_step('money-remove')]
+    m = re.fullmatch(r'(?:покажи|назови|выведи)\s+(?:мои\s+)?расходы(?:\s+(?:за\s+|на\s+)?(.{1,30}))?', low)
+    if m:
+        return [_step('money-list', period=period_of(m.group(1) or ''))]
+    m = re.fullmatch(r'сколько\s+(?:я\s+)?(?:потратил\w*|ушло|денег\s+ушло)(?:\s+(?:за\s+|на\s+)?(.{1,30}))?', low) or \
+        re.fullmatch(r'(?:мои\s+)?расходы(?:\s+(?:за\s+|на\s+)?(.{1,30}))?', low)
+    if m:
+        return [_step('money-sum', period=period_of(m.group(1) or ''))]
+    m = re.fullmatch(r'(?:запиши|добавь|внеси|отметь|зафиксируй)?\s*'
+                     r'(?:расход\s+|трат\w+\s+|потратил\w*\s+|заплатил\w*\s+)?'
+                     r'(\d{1,7}(?:[.,]\d{1,2})?)\s*(?:рубл\w*|руб\w*|р\b|₽)?\s*(?:на|за)\s+(.{1,80})', low)
+    if m:
+        note = t[m.start(2):m.end(2)].strip(' «»"')  # the user's own casing
+        return [_step('money-add', amount=m.group(1), note=note)]
+    return []
+
+
+def voice_plan(text):
+    """Switch the JARVIS voice: «говори мужским голосом», «смени голос на женский», «верни прежний голос».
+    Runs before the persona rules: «голос» is about the sound, «как учитель» about the style."""
+    t = re.sub(r'^(джарвис|jarvis|джорс|джордж),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    low = t.lower()
+    if re.fullmatch(r'(?:верни|включи|поставь)\s+(?:прежний|обычный|старый|родной)\s+голос', low) or \
+            re.fullmatch(r'говори\s+как\s+раньше', low):
+        return [_step('voice-set', voice='default')]
+    m = re.fullmatch(r'(?:говори|разговаривай|отвечай|озвучивай)(?:\s+теперь)?\s+(мужским|женским)\s+голосом', low) or \
+        re.fullmatch(r'(?:смени|поменяй|поставь|включи|сделай)\s+голос\s+(?:на\s+)?(мужской|женский)', low)
+    if m:
+        return [_step('voice-set', voice='Charon' if m.group(1).startswith('муж') else 'Kore')]
+    m = re.fullmatch(r'(?:смени|поменяй|поставь|включи)\s+голос\s+на\s+([a-z]+)', low)
+    if m:
+        from .gemini_voice import VOICES
+        name = next((v for v in VOICES if v.lower() == m.group(1)), None)
+        if name:
+            return [_step('voice-set', voice=name)]
+    return []
+
+
+BRIEFING_PHRASES = re.compile(r'^(?:утренний\s+брифинг|брифинг|сводк\w+\s+дня|что\s+у\s+меня\s+сегодня(?:\s+запланировано)?|'
+                              r'что\s+сегодня\s+(?:по\s+планам|намечено)|расскажи\s+план\s+на\s+день|план\s+на\s+сегодня)$')
+
+
+WEATHER_Q = re.compile(r'^(?:(?:какая|что\s+с|какая\s+сейчас)\s+)?погод\w*(?:\s+сейчас)?'
+                       r'(?:\s+(?:на\s+улице|за\s+окном)|\s+(?:в|во)\s+([А-ЯЁа-яёA-Za-z\- ]{2,40}))?$|'
+                       r'^какая\s+(?:сейчас\s+)?погода\s+(?:на\s+улице|за\s+окном)$|'
+                       r'^какая\s+температура\s+(?:на\s+улице|за\s+окном)$|'
+                       r'^сколько\s+градусов\s+(?:на\s+улице|за\s+окном)$')
+
+
+def weather_plan(text):
+    """"какая погода", "погода в москве", "сколько градусов за окном" -> live weather (Open-Meteo)."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    m = WEATHER_Q.match(low)
+    if m:
+        return [_step('weather-now', city=(m.group(1) or '').strip())]
+    return []
+
+
+def briefing_plan(text):
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if BRIEFING_PHRASES.match(low):
+        return [_step('briefing')]
+    m = re.fullmatch(r'(?:запомни\s+)?(?:мой\s+)?город\s+(?:—|-|–|это|:)?\s*([А-ЯЁа-яёA-Za-z\- ]{2,40})', low)
+    if m:
+        return [_step('briefing-city', city=m.group(1).strip())]
+    return []
+
+
+MAC_WORDS = r'(?:на\s+)?(?:мак\w*|макбук\w*|компьютер\w*|ноутбук\w*|систем\w+)'
+
+
+def calendar_plan(text):
+    """"что в календаре", "какие планы на завтра", "что у меня завтра" -> events from Calendar.app."""
+    from . import platforms
+    if not platforms.IS_MACOS:
+        return []
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'(?:что|покажи)(?:\s+у меня)?(?:\s+сегодня)?\s+(?:в\s+календаре|по\s+календарю)|'
+                    r'какие\s+планы\s+на\s+сегодня|что\s+запланировано\s+на\s+сегодня', low):
+        return [_step('cal-events', day='today')]
+    if re.fullmatch(r'что\s+у\s+меня\s+завтра|какие\s+планы\s+на\s+завтра|что\s+запланировано\s+на\s+завтра|'
+                    r'(?:что|покажи)(?:\s+у меня)?\s+(?:в\s+календаре|по\s+календарю)\s+(?:на\s+)?завтра', low):
+        return [_step('cal-events', day='tomorrow')]
+    return []
+
+
+def notes_plan(text):
+    """"запиши в заметки …" / "создай заметку …" -> a note in Notes.app (syncs to the iPhone).
+    Runs before the lists rules: «запиши … в заметки» is a note, not a list named «заметки»."""
+    from . import platforms
+    if not platforms.IS_MACOS:
+        return []
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    m = re.fullmatch(r'(?:запиши|добавь|сохрани)\s+в\s+заметки\s+(.{1,2000})', raw, re.I) or \
+        re.fullmatch(r'(?:создай|сделай)\s+заметку\s+(.{1,2000})', raw, re.I) or \
+        re.fullmatch(r'новая\s+заметка[:\s]+(.{1,2000})', raw, re.I)
+    if m:
+        return [_step('note-create', text=m.group(1).strip(' «»"'))]
+    return []
+
+
+def mac_plan(text):
+    """macOS-only phrases: system volume/mute, screenshot, screen description, typing."""
+    from . import platforms
+    if not platforms.IS_MACOS:
+        return []
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    low = raw.lower()
+    if re.fullmatch(r'(?:сколько|какой)(?:\s+у меня)?\s+заряд\w*(?:\s+батареи)?|заряд\s+батареи|'
+                    r'сколько\s+осталось\s+заряда', low):
+        return [_step('mac-battery')]
+    m = re.fullmatch(r'(включи|выключи)\s+(?:вай[-\s]?фай|wifi|wi-fi)', low)
+    if m:
+        return [_step('mac-wifi', on=m.group(1) == 'включи')]
+    if re.fullmatch(r'(?:включи|сделай|поставь)\s+т[её]мную\s+тему|т[её]мная\s+тема', low):
+        return [_step('mac-dark', on=True)]
+    if re.fullmatch(r'(?:включи|сделай|поставь)\s+светлую\s+тему|светлая\s+тема', low):
+        return [_step('mac-dark', on=False)]
+    if re.fullmatch(r'рабочий\s+режим|режим\s+работы', low):
+        return [_step('app-open', target='заметки'), _step('app-open', target='календарь')]
+    if re.fullmatch(r'(?:сделай\s+)?(?:скриншот|снимок\s+экрана)\s+%s|сними\s+экран\s+мак\w*' % MAC_WORDS, low):
+        return [_step('mac-screenshot')]
+    if re.fullmatch(r'что\s+(?:у меня\s+)?(?:сейчас\s+)?на\s+экране|опиши\s+(?:мой\s+)?экран|'
+                    r'что\s+на\s+мо[её]м\s+экране', low):
+        return [_step('screen-describe')]
+    m = re.fullmatch(r'(?:напечатай|набери|впечатай)\s+(?:текст\s+)?[«"“]?(.{1,2000}?)[»"”]?', raw, re.I)
+    if m and not re.search(r'блокнот', low):
+        return [_step('mac-type', text=m.group(1).strip())]
+    if re.fullmatch(r'(?:выключи|убери|отключи)\s+звук\s+%s|без\s+звука\s+%s' % (MAC_WORDS, MAC_WORDS), low):
+        return [_step('mac-mute', on=True)]
+    if re.fullmatch(r'(?:включи|верни)\s+звук\s+%s' % MAC_WORDS, low):
+        return [_step('mac-mute', on=False)]
+    num = re.search(r'(\d{1,3})', low)
+    if re.search(r'громкост\w*\s+%s|%s\s+громкост\w*' % (MAC_WORDS, MAC_WORDS), low):
+        if num:
+            return [_step('mac-volume', level=min(100, int(num.group(1))))]
+        return [_step('mac-volume')]
+    m = re.fullmatch(r'(?:сделай\s+)?%s\s+(громче|погромче|тише|потише)(?:\s+на\s+(\d{1,2}))?' % MAC_WORDS, low)
+    if m:
+        n = int(m.group(2) or 10)
+        return [_step('mac-volume', delta=n if 'громче' in m.group(1) else -n)]
+    return []
+
+
+TRANSLATE_LANGS = {'английский': 'en', 'русский': 'ru'}
+
+
+def translate_plan(text):
+    """"переведи на английский …" / "как будет … по-английски" -> the local model translates.
+    Runs after the DANGEROUS guard: «переведи деньги» stays a refusal, not a translation."""
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    m = re.fullmatch(r'переведи\s+(?:на\s+)?(английский|русский)(?:\s+язык)?[:\s]+(.{1,500})', raw, re.I)
+    if not m:
+        m = re.fullmatch(r'как\s+(?:будет|сказать)\s+(.{1,500}?)\s+по-(английски|русски)', raw, re.I)
+        if m:
+            lang = 'en' if m.group(2).lower().startswith('англ') else 'ru'
+            return [_step('translate', text=m.group(1).strip(' «»"'), lang=lang)]
+        return []
+    lang = 'en' if m.group(1).lower().startswith('англ') else 'ru'
+    return [_step('translate', text=m.group(2).strip(' «»"'), lang=lang)]
+
+
+def repeat_plan(text):
+    """"повтори" / "ещё раз" / "что ты сказал" -> speak the last answer again."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'повтори(?:-ка)?|ещ[её]\s+раз|еще\s+раз|скажи\s+(?:ещ[её]|еще)\s+раз|'
+                    r'что\s+ты\s+(?:сказал|ответил)(?:\s+только\s+что)?|повтори\s+последнее', low):
+        return [_step('repeat-last')]
+    return []
+
+
+def chinese_plan(text):
+    """Chinese teacher phrases: lesson, quiz, dialogue practice, progress.
+
+    Runs before the lists/media rules; while a quiz or dialogue is ACTIVE the next phrase
+    is routed by chinese_tutor.route() and never reaches this planner."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'урок\s+китайск\w*|новый\s+урок|давай\s+урок\s+китайск\w*|'
+                    r'(?:давай\s+)?(?:учим|займ[её]мся|начн[её]м|позанимаемся)\s+китайск\w*(?:\s+язык)?|'
+                    r'(?:хочу\s+)?(?:учить|выучить)\s+китайск\w*(?:\s+язык)?|'
+                    r'слова\s+дня\s+по\s+китайск\w*|новые\s+слова\s+китайск\w*', low):
+        return [_step('zh-lesson')]
+    if re.fullmatch(r'(?:проверь|протестируй)\s+меня(?:\s+по\s+китайск\w+)?|'
+                    r'(?:квиз|тест|викторин\w+)\s+по\s+китайск\w*|китайск\w+\s+(?:квиз|тест|викторин\w+)|'
+                    r'устрой\s+(?:мне\s+)?(?:квиз|тест|проверк\w+)(?:\s+по\s+китайск\w+)?', low):
+        return [_step('zh-quiz')]
+    if re.fullmatch(r'(?:закончи|заверши|хватит)\s+(?:квиз|тест|викторин\w+|урок)', low):
+        return [_step('zh-quiz', action='stop')]
+    if re.fullmatch(r'(?:давай\s+)?потренируем\s+(?:произношение|тоны)(?:\s+(?:в\s+)?китайск\w+)?|'
+                    r'тренировка\s+(?:произношения|тонов)(?:\s+китайск\w+)?|'
+                    r'проверь\s+(?:мо[еёи]\s+)?(?:произношение|тоны)(?:\s+(?:в\s+)?китайск\w+)?|'
+                    r'(?:по)?тренируй\s+мо[её]\s+произношение', low):
+        return [_step('zh-echo')]
+    if re.fullmatch(r'(?:закончи|заверши|хватит)\s+(?:тренировк\w+|произношение)', low):
+        return [_step('zh-echo', action='stop')]
+    if re.fullmatch(r'(?:давай\s+)?(?:поговорим|поболтаем|пообщаемся)\s+по-?китайски|'
+                    r'(?:начн[её]м\s+)?диалог\s+по-?китайски|разговорн\w+\s+практик\w*(?:\s+китайск\w+)?|'
+                    r'практика\s+китайск\w+', low):
+        return [_step('zh-dialogue', text='')]
+    if re.fullmatch(r'(?:закончи|заверши)\s+(?:диалог|разговор|практик\w+)|хватит\s+(?:по-?китайски|китайск\w+)', low):
+        return [_step('zh-dialogue', text='stop')]
+    if re.fullmatch(r'(?:какой\s+у меня\s+)?прогресс\s+(?:по\s+|в\s+)?китайск\w*|'
+                    r'как\s+у\s+меня\s+(?:дела\s+)?с\s+китайск\w*|'
+                    r'сколько\s+(?:китайских\s+)?слов\s+я\s+(?:уже\s+)?выучил\w*', low):
+        return [_step('zh-progress')]
+    return []
+
+
+def scan_plan(text):
+    """«обработай сканы с телефона» -> OCR + sorting of the phone inbox (scan.py)."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'(?:обработай|разбери|проверь|посмотри)\s+(?:сканы|фото документов|документы\s+с\s+телефона|'
+                    r'сканы\s+с\s+(?:телефона|айфона))|(?:обработай|разбери)\s+чеки', low):
+        return [_step('scan-inbox')]
+    return []
+
+
+def watch_plan(text):
+    """«следи за билетами москва-пекин дешевле 30000» / «что ты отслеживаешь» / «проверь цены»."""
+    t = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    low = t.lower()
+    if re.fullmatch(r'(?:что|покажи)(?:\s+ты)?\s+(?:отслеживаешь|мониторишь)|мои\s+отслеживания|'
+                    r'список\s+отслеживания', low):
+        return [_step('watch-list')]
+    if re.fullmatch(r'(?:проверь|обнови)\s+(?:цены|отслеживание|слежение)', low):
+        return [_step('watch-check')]
+    m = re.fullmatch(r'(?:не\s+следи\s+за|хватит\s+следить\s+за|удали\s+отслеживание|отмени\s+слежение\s+за)\s*(.{0,200})', low)
+    if m:
+        return [_step('watch-remove', query=m.group(1).strip())]
+    m = re.fullmatch(r'(?:следи|мониторь|отслеживай)\s+за\s+(.+?)'
+                     r'(?:\s*[,,]?\s*(?:дешевле|ниже|до)\s+(\d[\d\s]{0,12})\s*(?:рубл\w*|руб|₽)?)?', low)
+    if m:
+        query = t[m.start(1):m.end(1)].strip(' «»",')
+        target = int(re.sub(r'\s', '', m.group(2))) if m.group(2) else 0
+        return [_step('watch-add', query=query, target=target)]
+    return []
+
+
+def idea_plan(text):
+    """«запиши мысль: …» / «мои идеи» — the voice notepad (local + Notes.app)."""
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    low = raw.lower()
+    m = re.fullmatch(r'(?:запиши|сохрани|добавь)\s+(?:мысль|идею)\s*[,:—-]?\s*(.{1,2000})', raw, re.I)
+    if m:
+        return [_step('idea-add', text=m.group(1).strip(' «»"'))]
+    if re.fullmatch(r'(?:какие|покажи|прочитай|зачитай)\s+(?:мои\s+)?(?:мысли|идеи)|'
+                    r'что\s+я\s+(?:надиктовал|записывал)(?:\s+в\s+мысли)?', low):
+        return [_step('idea-list')]
+    return []
+
+
+def mail_plan(text):
+    """«что в почте» / «проверь почту» — the unread digest (senders + subjects only)."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'(?:проверь|посмотри|прочитай)\s+(?:мою\s+)?почту|что\s+(?:у меня\s+)?(?:в\s+почте|нового\s+в\s+почте)|'
+                    r'есть\s+(?:ли\s+)?(?:непрочитанные|новые)\s+письма|почтовый\s+дайджест', low):
+        return [_step('mail-digest')]
+    return []
+
+
+def code_plan(text):
+    """«напиши скрипт, который …» (workspace only, never run) / «объясни ошибку …»."""
+    raw = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I).strip(' .!?')
+    m = re.fullmatch(r'(?:напиши|создай|сгенерируй)\s+(?:мне\s+)?(?:скрипт|программу|код)'
+                     r'(?:\s+(?:который|которая|для))?[,:]?\s+(.{2,500})', raw, re.I)
+    if m:
+        return [_step('code-write', spec=m.group(1).strip(' «»"'))]
+    m = re.fullmatch(r'(?:объясни|разъясни)\s+(?:мне\s+)?(?:ошибку|код|этот\s+код|эту\s+ошибку)[,:]?\s+(.{2,2000})',
+                     raw, re.I) or \
+        re.fullmatch(r'что\s+значит\s+(?:ошибка|код)[,:]?\s+(.{2,2000})', raw, re.I)
+    if m:
+        return [_step('code-explain', text=m.group(1).strip(' «»"'))]
+    return []
+
+
+def improve_plan(text):
+    """«предложи улучшения» / «чему тебе ещё научиться» — self-review report from the missed journal."""
+    low = re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip().lower()).strip(' .!?')
+    if re.fullmatch(r'(?:предложи|придумай)\s+(?:мне\s+)?улучшения|проведи\s+самоанализ|'
+                    r'проанализируй\s+(?:свои\s+)?промахи|чему\s+тебе\s+(?:ещ[её]\s+)?научиться|'
+                    r'над\s+чем\s+тебе\s+поработать', low):
+        return [_step('improve-report')]
+    return []
+
+
 HOME_WORDS = r'свет|ламп|люстр|торшер|подсветк|светильник|розетк|\bбра\b'
 
 
 ROUTINE_PHRASES = (('home', r'я\s+(?:дома|пришёл|пришел|вернулся)'), ('away', r'я\s+(?:ушёл|ушел|ухожу)'),
                    ('morning', r'доброе\s+утро'), ('evening', r'(?:вечер\s+добрый|добрый\s+вечер)'))
+
+
+def _yandex_configured():
+    try:
+        from .yandex_iot import keys
+        return bool(keys().configured())
+    except Exception:
+        return False
 
 
 def home_plan(text):
@@ -414,6 +775,8 @@ def home_plan(text):
         return [_step('home-devices')]
     for name, pat in ROUTINE_PHRASES:
         if re.fullmatch(r'(?:%s)(?:\s*,?\s*(?:джарвис|jarvis))?' % pat, low):
+            if not _yandex_configured():  # no smart home here: "доброе утро" still deserves the day briefing
+                return [_step('briefing')] if name == 'morning' else []
             return [_step('home-routine', name=name)]
     m = re.match(r'^(?:запусти|включи)\s+сценари\w*\s+[«"]?(.+?)[»"]?$', low)
     if m:
@@ -549,6 +912,8 @@ def chat_plan(text):
         return [_step('chat-reply', kind='greet')]
     if re.fullmatch(r'(?:спасибо|благодарю|спасибо большое|большое спасибо)', low):
         return [_step('chat-reply', kind='thanks')]
+    if re.fullmatch(r'(?:стоп|хватит|замолчи|молчать|тихо)', low):
+        return [_step('chat-reply', kind='stop')]
     if re.fullmatch(r'(?:пока|до свидания|до связи|спокойной ночи джарвис)', low):
         return [_step('chat-reply', kind='bye')]
     return []
@@ -564,22 +929,13 @@ def understand(text):
     rest = re.sub(r'^\s*(?:%s)[\s,!.]+(?:(?:джарвис|jarvis)[\s,!.]+)?' % GREET, '', text, flags=re.I)
     if rest != text and rest.strip():
         text = rest
-    steps = reminder_plan(text) or music_plan(text) or home_plan(text) or web_plan(text) or browser_plan(text) or \
+    steps = reminder_plan(text) or briefing_plan(text) or weather_plan(text) or calendar_plan(text) or notes_plan(text) or \
+        idea_plan(text) or money_plan(text) or watch_plan(text) or voice_plan(text) or chinese_plan(text) or \
+        lists_plan(text) or mac_plan(text) or scan_plan(text) or mail_plan(text) or code_plan(text) or \
+        improve_plan(text) or music_plan(text) or home_plan(text) or web_plan(text) or browser_plan(text) or \
         docs_merge_plan(text) or apps_plan(text)
     if steps:
         return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
-    if not DANGEROUS.search(re.sub(QUOTED, ' ', text)):
-        steps = profile_plan(text)
-        if steps:
-            return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
-        # The phone quick-command phrases (PC search, send, clipboard, screen, scenes...) are
-        # understood everywhere: PC CLI, the "Hey JARVIS" voice loop and phone free speech.
-        from .pwa_gateway import phone_quick_command
-        quick = phone_quick_command(re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I))
-        if quick and (quick['task'].startswith('pc-') or quick['task'] == 'screen-describe') \
-                and quick['task'] in TASKS:  # media phrases: rules below
-            steps = [_step(quick['task'], **quick['args'])]
-            return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
     # Quoted text is user content (e.g. a note "купить молоко"), not an instruction.
     unquoted = re.sub(QUOTED, ' ', text)
     if DANGEROUS.search(unquoted):
@@ -587,6 +943,20 @@ def understand(text):
                 'reason': 'Удаление, форматирование, выключение, пароли и платежи JARVIS не выполняет.'}
     if UNSUPPORTED.search(unquoted):
         return {'intent': 'refused', 'steps': [], 'reason': 'Отправка сообщений и публикация пока не подключены.'}
+    steps = music_web_plan(text) or translate_plan(text) or repeat_plan(text)  # after the guards
+    if steps:
+        return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
+    steps = profile_plan(text)
+    if steps:
+        return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
+    # The phone quick-command phrases (PC search, send, clipboard, screen, scenes...) are
+    # understood everywhere: PC CLI, the "Hey JARVIS" voice loop and phone free speech.
+    from .pwa_gateway import phone_quick_command
+    quick = phone_quick_command(re.sub(r'^(джарвис|jarvis),?\s*', '', text.strip(), flags=re.I))
+    if quick and (quick['task'].startswith('pc-') or quick['task'] == 'screen-describe') \
+            and quick['task'] in TASKS:  # media phrases: rules below
+        steps = [_step(quick['task'], **quick['args'])]
+        return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
     # Split "A и B" / "A, затем B" into clauses, but never inside quotes.
     protected = re.sub(QUOTED, lambda m: m.group(0).replace(' и ', ' \x00 ').replace(',', '\x01').replace(';', '\x02'), text)
     clauses = [c.replace('\x00', 'и').replace('\x01', ',').replace('\x02', ';')
@@ -606,10 +976,13 @@ def understand(text):
             from .explorer import TITLES
             c = c + ' в ' + TITLES[last_folder].lower()  # "...и покажи, что получилось" -> same folder
         part = _clause(c)
-        if part is None and QUESTION.match(_bare(text)) and not PERSONAL.search(_bare(text)):
-            # A plain question nothing else understood: answer it from the internet (text only).
-            steps = [_step('web-answer', question=_bare(text))]
-            return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
+        if part is None:
+            # «ты знаешь …?» is a conversational frame, not a personal question: strip it before the check
+            bare = re.sub(r'^(?:а\s+)?(?:ты|вы)\s+(?:знаешь|знаете)\s*,?\s*', '', _bare(text), flags=re.I)
+            if QUESTION.match(bare) and not PERSONAL.search(bare):
+                # A plain question nothing else understood: answer it from the internet (text only).
+                steps = [_step('web-answer', question=bare)]
+                return {'intent': 'plan', 'steps': steps, 'summary': describe(steps)}
         if part is None:
             return {'intent': 'unknown', 'steps': [], 'reason': 'Не понял: «%s»' % c.strip()[:120]}
         if isinstance(part, dict):
@@ -654,6 +1027,7 @@ NAMES = {'status': 'показать статус', 'audit': 'показать �
          'home-brightness': 'яркость света', 'home-scenario': 'сценарий умного дома',
          'home-routine': 'домашний режим (я дома / ушёл / утро / вечер)',
          'screen-describe': 'рассказать, что на экране', 'web-answer': 'найти ответ в интернете',
+         'weather-now': 'погода сейчас',
          'app-open': 'открыть программу, папку или сайт', 'file-open': 'открыть найденный файл',
          'desktop-show': 'свернуть все окна', 'windows-list': 'какие программы открыты',
          'explorer-list': 'показать, что в папке', 'explorer-duplicates': 'найти одинаковые файлы (без удаления)',
@@ -668,6 +1042,29 @@ NAMES = {'status': 'показать статус', 'audit': 'показать �
          'doc-append': 'дописать абзац (резервная копия, с отменой)', 'doc-pdf': 'сохранить документ в PDF (с отменой)',
          'pdf-merge': 'объединить PDF в новый файл (с отменой)', 'pdf-ocr': 'распознать скан в текстовый PDF (с отменой)',
          'doc-open': 'открыть документ',
+         'mac-volume': 'изменить громкость мака', 'mac-mute': 'выключить/включить звук мака',
+         'mac-screenshot': 'снять скриншот', 'mac-type': 'напечатать текст в активном окне',
+         'music-play': 'включить музыку по названию (YouTube)',
+         'list-add': 'добавить в список', 'list-show': 'показать список',
+         'list-remove': 'убрать из списка', 'list-clear': 'очистить список',
+         'cal-events': 'показать события календаря', 'note-create': 'создать заметку',
+         'mac-battery': 'заряд батареи', 'mac-wifi': 'включить/выключить Wi-Fi',
+         'mac-dark': 'тёмная/светлая тема', 'translate': 'перевести фразу',
+         'repeat-last': 'повторить последний ответ',
+         'zh-lesson': 'урок китайского', 'zh-quiz': 'проверка по китайскому',
+         'zh-answer': 'ответ на вопрос проверки', 'zh-dialogue': 'разговорная практика китайского',
+         'zh-progress': 'прогресс в китайском', 'zh-echo': 'тренировка произношения с проверкой тонов',
+         'money-add': 'записать расход', 'money-sum': 'сколько потрачено',
+         'money-list': 'показать расходы', 'money-remove': 'удалить последний расход',
+         'profile-persona': 'сменить стиль общения',
+         'voice-set': 'сменить голос',
+         'scan-inbox': 'обработать сканы с телефона (OCR, раскладка, чеки в расходы)',
+         'watch-add': 'следить за ценой/темой', 'watch-list': 'показать отслеживание',
+         'watch-remove': 'перестать следить', 'watch-check': 'проверить отслеживание',
+         'idea-add': 'записать мысль', 'idea-list': 'показать записанные мысли',
+         'mail-digest': 'обзор непрочитанной почты',
+         'code-write': 'написать скрипт в рабочую область (без запуска)', 'code-explain': 'объяснить ошибку или код',
+         'improve-report': 'предложить улучшения по журналу промахов',
          'web-search': 'найти ссылки в интернете', 'web-open': 'открыть сайт в браузере',
          'web-open-result': 'открыть ссылку из найденного', 'web-site-search': 'искать на сайте в браузере',
          'web-download': 'скачать файл в Загрузки (с отменой)', 'web-save': 'сохранить ответ в Документы (с отменой)'}

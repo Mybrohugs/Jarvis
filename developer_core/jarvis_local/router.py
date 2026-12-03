@@ -34,7 +34,7 @@ TASKS = {
     'phone-queue': 'read', 'phone-queue-close': 'local',
     'media-status': 'read', 'media-power': 'write', 'media-volume': 'write', 'media-mute': 'write',
     'media-bass': 'write', 'media-ps5': 'write', 'media-scene': 'write',
-    'doctor': 'read', 'briefing': 'read', 'briefing-city': 'selftest', 'push-test': 'selftest',
+    'doctor': 'read', 'briefing': 'read', 'briefing-city': 'selftest', 'weather-now': 'read', 'push-test': 'selftest',
     'pc-find': 'write', 'pc-send': 'write', 'pc-clip-get': 'write', 'pc-clip-set': 'write', 'pc-screen': 'write',
     'profile-show': 'read', 'profile-remember': 'write', 'profile-forget': 'write', 'profile-style': 'write',
     'speech-create': 'write',  # sends the topic to Claude (paid), writes new files only
@@ -51,6 +51,19 @@ TASKS = {
     # Browser operator: the owner's own browser; downloads/saved answers roll back like Explorer copies
     'web-search': 'write', 'web-open': 'write', 'web-open-result': 'write', 'web-site-search': 'write',
     'web-download': 'write', 'web-save': 'write',
+    # Mac control: system volume/mute, screenshot, typing into the active window
+    'mac-volume': 'write', 'mac-mute': 'write', 'mac-screenshot': 'local', 'mac-type': 'ui',
+    # Music by name: SearXNG -> YouTube link opened in the default browser
+    'music-play': 'write',
+    # Named lists (покупки/дела/…): stored locally, never executed
+    'list-add': 'write', 'list-show': 'read', 'list-remove': 'write', 'list-clear': 'write',
+    # macOS built-in apps and system: calendar, notes, battery, Wi-Fi, dark mode
+    'cal-events': 'read', 'note-create': 'write', 'mac-battery': 'read', 'mac-wifi': 'write', 'mac-dark': 'write',
+    'translate': 'read',  # local Ollama model, the text never leaves the Mac
+    'repeat-last': 'read',  # the last spoken answer, from local state
+    # Chinese teacher: lessons/quiz/dialogue; progress and quiz state are internal, the LLM is local
+    'zh-lesson': 'read', 'zh-quiz': 'read', 'zh-answer': 'read', 'zh-dialogue': 'read', 'zh-progress': 'read',
+    'zh-echo': 'read',  # tone drill start/stop; the mic check itself runs in the voice loop
     # Excel: the owner's real tables (Documents/Desktop/Downloads); edits keep a backup and roll back
     'excel-summary': 'read', 'excel-column': 'read', 'excel-find': 'read',
     'excel-create': 'write', 'excel-append': 'write', 'excel-open': 'write',
@@ -58,6 +71,22 @@ TASKS = {
     'doc-read': 'read', 'doc-find': 'read', 'doc-summary': 'write', 'doc-create': 'write', 'doc-append': 'write',
     'doc-pdf': 'write', 'pdf-merge': 'write', 'pdf-ocr': 'write', 'doc-open': 'write',
     'chat-reply': 'read',  # greetings / thanks: a fixed polite reply, nothing runs or leaves the PC
+    # Money tracking: the user's own notes; local JSON, never any payment
+    'money-add': 'write', 'money-sum': 'read', 'money-list': 'read', 'money-remove': 'write',
+    'profile-persona': 'write',  # named communication style, the user's own setting
+    'voice-set': 'write',  # switch the JARVIS voice on this Mac's voice server (127.0.0.1:10791)
+    # Smart scanner: phone-inbox photos/PDFs -> OCR in Docker (no network) -> Documents/JARVIS, receipts into money
+    'scan-inbox': 'write',
+    # Price/link watchers: a local list, SearXNG checks, push only — JARVIS never buys or books
+    'watch-add': 'write', 'watch-list': 'read', 'watch-remove': 'write', 'watch-check': 'write',
+    # Voice notepad: local JSON + a copy in Notes.app
+    'idea-add': 'write', 'idea-list': 'read',
+    # Mail.app: unread senders/subjects only, nothing is marked or moved
+    'mail-digest': 'read',
+    # Coding helper: scripts into the workspace only (never run); explanations are spoken
+    'code-write': 'write', 'code-explain': 'read',
+    # Self-improvement: a report from the missed-commands journal; nothing changes by itself
+    'improve-report': 'read',
 }
 
 
@@ -274,7 +303,8 @@ class UnifiedTaskRouter:
     CHAT = {'greet': 'Здравствуйте, сэр. Чем могу помочь?',
             'how': 'Всё в порядке, сэр, системы работают. Чем займёмся?',
             'thanks': 'Всегда пожалуйста, сэр.',
-            'bye': 'До связи, сэр.'}
+            'bye': 'До связи, сэр.',
+            'stop': 'Хорошо, молчу.'}
 
     def _chat_reply(self, kind):
         if kind not in self.CHAT:
@@ -471,9 +501,18 @@ class UnifiedTaskRouter:
         item = self.reminders.add(parsed)
         self.ws.journal.record('reminder-add', 'PASS', reminder=item['id'], due=item['due'], repeat=item['repeat'],
                                rollback=[])
+        synced = False
+        try:
+            from . import platforms
+            if platforms.IS_MACOS and not item['repeat']:
+                from .mac_apps import reminders_add
+                synced = bool(reminders_add(item['text'], parsed['due']))  # iCloud -> the reminder reaches the iPhone
+        except Exception:
+            synced = False  # no Reminders.app access: the internal reminder still speaks and pushes
         every = 'каждый день, начиная ' if item['repeat'] == 'daily' else 'каждую неделю, начиная ' if item['repeat'] else ''
-        return {'status': 'PASS', 'reminder': item,
-                'speech': 'Напомню %s%s: %s.' % (every, when_words(parsed['due']), item['text'])}
+        return {'status': 'PASS', 'reminder': item, 'synced': synced,
+                'speech': 'Напомню %s%s: %s.%s' % (every, when_words(parsed['due']), item['text'],
+                                                   ' Записал в Напоминания.' if synced else '')}
 
     def _reminder_list(self):
         import datetime
@@ -491,6 +530,308 @@ class UnifiedTaskRouter:
         self.ws.journal.record('reminder-cancel', 'PASS', cancelled=n, rollback=[])
         return {'status': 'PASS', 'cancelled': n,
                 'speech': ('Отменил напоминаний: %d.' % n) if n else 'Таких напоминаний нет.'}
+
+    # ---- Mac control (macOS only) ----
+
+    def _mac_volume(self, level=None, delta=None):
+        from .mac_control import volume
+        return volume(self.session, level, delta)
+
+    def _mac_mute(self, on):
+        from .mac_control import mute
+        return mute(self.session, on)
+
+    def _mac_screenshot(self):
+        from .mac_control import screenshot
+        self.session.confirm({'task': 'mac-screenshot'})
+        return screenshot(self.ws)
+
+    def _mac_type(self, text):
+        from .mac_control import type_text
+        return type_text(self.session, text)
+
+    def _music_play(self, query):
+        from .music_web import play
+        result = play(self.session, query)
+        self.ws.journal.record('music-play', 'PASS', query=query[:80], url=result['url'], rollback=[])
+        return result
+
+    # ---- named lists ----
+
+    @property
+    def lists(self):
+        from .lists import Lists
+        return Lists(self.ws.state)
+
+    def _list_add(self, name, item):
+        self.session.confirm({'task': 'list-add', 'list': name})
+        try:
+            result = self.lists.add(name, item)
+        except ValueError as exc:
+            raise Denied(str(exc)) from None
+        self.ws.journal.record('list-add', 'PASS', list=name, added=result['added'], rollback=[])
+        if result['added']:
+            speech = 'Добавил в список %s: %s.' % (name, result['item'])
+        else:
+            speech = 'В списке %s уже есть: %s.' % (name, result['item'])
+        return {'status': 'PASS', **result, 'speech': speech}
+
+    def _list_show(self, name=''):
+        if not name:
+            names = self.lists.names()
+            if not names:
+                return {'status': 'PASS', 'lists': [], 'speech': 'Списков пока нет.'}
+            counts = {n: len(self.lists.show(n)) for n in names}
+            return {'status': 'PASS', 'lists': counts,
+                    'speech': 'У вас списки: %s.' % ', '.join('%s (%d)' % (n, c) for n, c in counts.items())}
+        items = self.lists.show(name)
+        if not items:
+            return {'status': 'PASS', 'items': [], 'speech': 'Список %s пуст.' % name}
+        return {'status': 'PASS', 'items': items,
+                'speech': 'Список %s: %s.' % (name, '; '.join(items[:15]))}
+
+    def _list_remove(self, name, item):
+        self.session.confirm({'task': 'list-remove', 'list': name})
+        n = self.lists.remove(name, item)
+        self.ws.journal.record('list-remove', 'PASS', list=name, removed=n, rollback=[])
+        return {'status': 'PASS', 'removed': n,
+                'speech': ('Убрал из списка %s: %s.' % (name, item)) if n else 'В списке %s такого нет.' % name}
+
+    def _list_clear(self, name):
+        self.session.confirm({'task': 'list-clear', 'list': name})
+        n = self.lists.clear(name)
+        self.ws.journal.record('list-clear', 'PASS', list=name, removed=n, rollback=[])
+        return {'status': 'PASS', 'removed': n,
+                'speech': ('Очистил список %s, было %d.' % (name, n)) if n else 'Список %s и так пуст.' % name}
+
+    # ---- money tracking (the user's own notes, never any payment) ----
+
+    @property
+    def money(self):
+        from .money import Money
+        return Money(self.ws.state)
+
+    def _money_add(self, amount, note=''):
+        self.session.confirm({'task': 'money-add', 'amount': str(amount)[:12]})
+        try:
+            entry = self.money.add(str(amount).replace(',', '.'), note, note)
+        except ValueError as exc:
+            raise Denied(str(exc)) from None
+        self.ws.journal.record('money-add', 'PASS', amount=entry['amount'], category=entry['category'], rollback=[])
+        from .money import speech_add
+        return {'status': 'PASS', 'entry': entry, 'speech': speech_add(entry)}
+
+    def _money_sum(self, period='all'):
+        if period not in ('today', 'yesterday', 'week', 'month', 'all'):
+            raise Denied('Период: сегодня/вчера/неделя/месяц')
+        result = self.money.total(period)
+        from .money import speech_total
+        return {'status': 'PASS', **result, 'speech': speech_total(result)}
+
+    def _money_list(self, period='all'):
+        if period not in ('today', 'yesterday', 'week', 'month', 'all'):
+            raise Denied('Период: сегодня/вчера/неделя/месяц')
+        entries = self.money.last(period)
+        from .money import speech_last
+        return {'status': 'PASS', 'entries': entries, 'period': period,
+                'speech': speech_last(period, entries)}
+
+    def _money_remove(self):
+        self.session.confirm({'task': 'money-remove'})
+        entry = self.money.remove_last()
+        self.ws.journal.record('money-remove', 'PASS', removed=bool(entry), rollback=[])
+        if entry:
+            from .money import _fmt
+            return {'status': 'PASS', 'removed': entry,
+                    'speech': 'Удалил последний расход: %s ₽ — %s.' % (_fmt(entry['amount']), entry['category'])}
+        return {'status': 'PASS', 'removed': None, 'speech': 'Расходов пока нет.'}
+
+    def _profile_persona(self, name):
+        self.session.confirm({'task': 'profile-persona', 'name': name})
+        return self.profile.set_persona(name)
+
+    def _voice_set(self, voice='default'):
+        from .gemini_voice import VOICES, ask_voice_server
+        if voice != 'default' and voice not in VOICES:
+            raise Denied('Неизвестный голос: ' + str(voice))
+        self.session.confirm({'task': 'voice-set', 'voice': voice})
+        out = ask_voice_server(voice)  # Denied if the voice server is down: start gemini_voice serve
+        self.ws.journal.record('voice-set', 'PASS', voice=voice, style=out.get('style'), rollback=[])
+        if voice == 'default':
+            return {'status': 'PASS', 'style': out.get('style'), 'speech': 'Вернул прежний голос.'}
+        return {'status': 'PASS', 'style': out.get('style'), 'speech': 'Теперь говорю голосом %s.' % voice}
+
+    # ---- smart scanner / watchers / ideas / mail / coding / self-improvement ----
+
+    def _scan_inbox(self, limit=5):
+        from .scan import Scanner
+        return Scanner(self.ws).process(self.session, limit)
+
+    @property
+    def watchers(self):
+        from .watchers import Watchers
+        return Watchers(self.ws.state)
+
+    def _watch_add(self, query, target=0):
+        self.session.confirm({'task': 'watch-add', 'query': str(query)[:80], 'target': target or 'без порога'})
+        try:
+            item = self.watchers.add(query, target or None)
+        except ValueError as exc:
+            raise Denied(str(exc)) from None
+        self.ws.journal.record('watch-add', 'PASS', query=item['query'][:80], target=item.get('target'), rollback=[])
+        speech = 'Слежу за «%s»%s. Проверяю примерно раз в час.' % (
+            item['query'], ', порог %d ₽' % item['target'] if item.get('target') else '')
+        return {'status': 'PASS', 'watch': item, 'speech': speech}
+
+    def _watch_list(self):
+        items = self.watchers.items()
+        if not items:
+            return {'status': 'PASS', 'items': [], 'speech': 'Ничего не отслеживаю.'}
+        parts = ['«%s»%s' % (i['query'], ' до %d ₽' % i['target'] if i.get('target') else '') for i in items]
+        return {'status': 'PASS', 'items': items, 'speech': 'Отслеживаю: %s.' % '; '.join(parts)}
+
+    def _watch_remove(self, query=''):
+        self.session.confirm({'task': 'watch-remove', 'query': str(query)[:80]})
+        n = self.watchers.remove(query)
+        self.ws.journal.record('watch-remove', 'PASS', query=str(query)[:80], removed=n, rollback=[])
+        return {'status': 'PASS', 'removed': n,
+                'speech': ('Больше не слежу: %s.' % query) if n else 'Такого отслеживания нет.'}
+
+    def _watch_check(self):
+        from .watchers import check_all
+        self.session.confirm({'task': 'watch-check', 'sent_to': 'SearXNG -> search engines'})
+        hits = check_all(self.ws.state)
+        for h in hits[:3]:
+            try:
+                self.push.notify('JARVIS: отслеживание', h['speech'][:180], '/')
+            except Exception:
+                pass  # no subscribed phone: the spoken answer still carries the news
+        self.ws.journal.record('watch-check', 'PASS', hits=len(hits), rollback=[])
+        speech = ' '.join(h['speech'] for h in hits[:3]) if hits else 'Проверил отслеживание: без новостей.'
+        return {'status': 'PASS', 'hits': hits, 'speech': speech}
+
+    def _idea_add(self, text):
+        self.session.confirm({'task': 'idea-add', 'chars': len(text)})
+        from .ideas import add_everywhere
+        try:
+            idea, synced = add_everywhere(self.ws.state, text)
+        except ValueError as exc:
+            raise Denied(str(exc)) from None
+        self.ws.journal.record('idea-add', 'PASS', chars=len(text), notes=synced, rollback=[])
+        return {'status': 'PASS', 'idea': idea, 'synced': synced,
+                'speech': 'Записал мысль.%s' % (' Добавил в Заметки.' if synced else '')}
+
+    def _idea_list(self):
+        from .ideas import Ideas
+        items = Ideas(self.ws.state).last()
+        if not items:
+            return {'status': 'PASS', 'items': [], 'speech': 'Мыслей пока не записано.'}
+        return {'status': 'PASS', 'items': items,
+                'speech': 'Последние мысли: %s.' % '; '.join(i['text'] for i in items)}
+
+    def _mail_digest(self):
+        from .mail import digest
+        return digest()
+
+    def _code_write(self, spec):
+        from .coder import Coder
+        return Coder(self.ws).write(spec, self.session)
+
+    def _code_explain(self, text):
+        from .coder import Coder
+        return Coder(self.ws).explain(text)
+
+    def _improve_report(self):
+        from .self_improve import report
+        return report(self.ws)
+
+    # ---- macOS built-in apps and system ----
+
+    def _cal_events(self, day='today'):
+        from .mac_apps import calendar_events
+        off = {'today': 0, 'tomorrow': 1}.get(day)
+        if off is None:
+            raise Denied('День: today/tomorrow')
+        evs = calendar_events(off)
+        word = 'Сегодня' if off == 0 else 'Завтра'
+        if not evs:
+            return {'status': 'PASS', 'events': [], 'speech': '%s в календаре ничего нет.' % word}
+        items = ['%02d:%02d — %s' % (e['hh'], e['mm'], e['title']) for e in evs[:6]]
+        return {'status': 'PASS', 'events': evs,
+                'speech': '%s в календаре: %s.' % (word, '; '.join(items))}
+
+    def _note_create(self, text):
+        from .mac_apps import notes_create
+        self.session.confirm({'task': 'note-create', 'chars': len(text)})
+        title = notes_create(text)
+        self.ws.journal.record('note-create', 'PASS', title=title[:60], rollback=[])
+        return {'status': 'PASS', 'title': title, 'speech': 'Записал в заметки: %s.' % title}
+
+    def _mac_battery(self):
+        from .mac_control import battery
+        return battery()
+
+    def _mac_wifi(self, on):
+        from .mac_control import wifi
+        return wifi(self.session, on)
+
+    def _mac_dark(self, on):
+        from .mac_control import dark_mode
+        return dark_mode(self.session, on)
+
+    def _translate(self, text, lang='en'):
+        from .llm_planner import _ollama
+        target = {'en': 'английский', 'ru': 'русский'}.get(lang)
+        if target is None:
+            raise Denied('Перевожу только на английский и русский')
+        messages = [{'role': 'system', 'content':
+                     'Переведи текст пользователя на %s язык. Ответь только переводом, без пояснений.' % target},
+                    {'role': 'user', 'content': text}]
+        out = _ollama(messages, timeout=60).strip().strip('"«»')
+        self.ws.journal.record('translate', 'PASS', chars=len(text), lang=lang, rollback=[])
+        return {'status': 'PASS', 'text': out, 'lang': lang, 'speech': out}
+
+    def _repeat_last(self):
+        import json
+        try:
+            data = json.loads((self.ws.state / 'last_speech.json').read_text(encoding='utf-8'))
+            text = data.get('speech') or data.get('text', '')
+        except (OSError, ValueError):
+            text = ''
+        return {'status': 'PASS', 'speech': text or 'Пока нечего повторять.'}
+
+    # ---- Chinese teacher (lessons / quiz / dialogue / progress) ----
+
+    def _zh(self, task, fn):
+        from . import chinese_tutor
+        result = fn(chinese_tutor)
+        self.ws.journal.record(task, 'PASS', **{k: result[k] for k in ('lesson', 'topic', 'ok', 'total', 'learned')
+                                                if k in result}, rollback=[])
+        return result
+
+    def _zh_lesson(self, count=5):
+        return self._zh('zh-lesson', lambda ct: ct.lesson(self.ws.state, count))
+
+    def _zh_quiz(self, action='start'):
+        return self._zh('zh-quiz', lambda ct: ct.quiz_stop(self.ws.state) if action == 'stop'
+                        else ct.quiz_start(self.ws.state))
+
+    def _zh_answer(self, text):
+        return self._zh('zh-answer', lambda ct: ct.quiz_answer(self.ws.state, text))
+
+    def _zh_dialogue(self, text=''):
+        chat = getattr(self, 'zh_chat', None)  # tests inject a fake LLM
+        return self._zh('zh-dialogue', lambda ct: ct.dialogue(self.ws.state, text, chat=chat))
+
+    def _zh_progress(self):
+        return self._zh('zh-progress', lambda ct: ct.progress(self.ws.state))
+
+    def _zh_echo(self, action='start'):
+        return self._zh('zh-echo', lambda ct: ct.echo_stop(self.ws.state) if action == 'stop'
+                        else ct.echo_note(self.ws.state) if action == 'note'
+                        else ct.echo_start(self.ws.state))
+
+
 
     @property
     def music_pc(self):
@@ -624,6 +965,10 @@ class UnifiedTaskRouter:
     def _briefing_city(self, city):
         from .briefing import Briefing
         return Briefing(self).set_city(city)
+
+    def _weather_now(self, city=''):
+        from .briefing import Briefing
+        return Briefing(self).weather_now(city)
 
     def _push_test(self):
         return self.push.notify('JARVIS', 'Проверка уведомлений: всё работает.', '/')

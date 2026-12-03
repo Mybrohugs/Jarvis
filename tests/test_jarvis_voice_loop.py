@@ -102,5 +102,27 @@ class BargeInTests(unittest.TestCase):
         self.assertFalse(s('Готово.'))
 
 
+class FollowupTests(unittest.TestCase):
+    def test_silent_window_ends_the_dialogue(self):
+        from developer_core.jarvis_local.voice_loop import followup_phrase
+        silence = iter([np.zeros(1280, dtype=np.int16)] * 30)
+        self.assertIsNone(followup_phrase(lambda: next(silence), window_s=2.4))
+
+    def test_speech_inside_the_window_is_collected(self):
+        from developer_core.jarvis_local.voice_loop import followup_phrase
+        speech = (np.sin(np.arange(1280) / 3) * 8000).astype(np.int16)
+        chunks = iter([np.zeros(1280, dtype=np.int16)] * 3 + [speech] * 5 +
+                      [np.zeros(1280, dtype=np.int16)] * 30)
+        audio = followup_phrase(lambda: next(chunks), window_s=2.4)
+        self.assertIsNotNone(audio)
+        self.assertLessEqual(len(audio), 1280 * 30)  # the window bounded the recording
+
+    def test_stop_words_end_the_dialogue(self):
+        from developer_core.jarvis_local.voice_loop import STOP_WORDS
+        for word in ('стоп', 'хватит', 'Стоп!', 'тихо', 'всё', 'замолчи'):
+            self.assertTrue(STOP_WORDS.match(word.lower()), word)
+        self.assertFalse(STOP_WORDS.match('стоп музыка'))
+
+
 if __name__ == '__main__':
     unittest.main()

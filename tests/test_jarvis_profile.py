@@ -5,7 +5,7 @@ import tempfile
 import time
 import unittest
 from developer_core.jarvis_local.intent import understand
-from developer_core.jarvis_local.phone_executor import PhoneExecutor
+from developer_core.jarvis_local.phone_executor import PhoneExecutor, validate
 from developer_core.jarvis_local.profile import Profile
 from developer_core.jarvis_local.pwa_gateway import PhoneQueue
 from developer_core.jarvis_local.router import UnifiedTaskRouter
@@ -106,6 +106,57 @@ class ProfileTests(unittest.TestCase):
         got = q.get(item['id'])
         self.assertEqual(got['status'], 'done')
         self.assertIn('горными велосипедами', got['speech'])
+
+
+class PersonaTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ws = Workspace(Path(self.tmp.name))
+        self.clock = Clock()
+        self.p = Profile(self.ws, now=self.clock)
+
+    def test_set_persona_and_reset(self):
+        self.assertIn('учителя', self.p.set_persona('teacher')['speech'])
+        self.assertEqual(self.p.persona()['persona'], 'teacher')
+        self.assertIn('обычный режим', self.p.set_persona('default')['speech'])
+        self.assertEqual(self.p.persona()['persona'], 'default')
+        from developer_core.jarvis_local.session import Denied
+        with self.assertRaises(Denied):
+            self.p.set_persona('пират')
+
+    def test_teacher_is_warm_and_detailed(self):
+        for _ in range(12):  # short commands would normally force terse replies
+            self.clock.t += datetime.timedelta(minutes=5)  # spread out: no "repeat" frustration signal
+            self.p.observe('громче', ['media-volume'])
+        self.assertTrue(self.p.persona()['short'])
+        self.p.set_persona('teacher')
+        self.assertFalse(self.p.persona()['short'])  # the teacher never cuts short
+        out = self.p.adapt('Громкость 25.')
+        self.assertIn('Рад помочь', out)
+        self.assertTrue(out.endswith('спрашивайте.'))
+
+    def test_formal_is_terse_no_warmth(self):
+        for i in range(8):  # polite user would normally get warmth
+            self.clock.t += datetime.timedelta(minutes=5)
+            self.p.observe('включи, пожалуйста, режим кино', ['media-scene:movie'])
+        self.p.set_persona('formal')
+        out = self.p.adapt('Готово. Приятного просмотра.')
+        self.assertEqual(out, 'Готово.')
+
+    def test_persona_phrases(self):
+        cases = {'говори как учитель': 'teacher', 'режим учителя': 'teacher',
+                 'деловой режим': 'formal', 'говори как деловой помощник': 'formal',
+                 'обычный режим': 'default', 'режим джарвиса': 'default'}
+        for phrase, name in cases.items():
+            plan = understand(phrase)
+            self.assertEqual([(s['task'], s['args']) for s in plan['steps']],
+                             [('profile-persona', {'name': name})], phrase)
+        task, args = validate({'task': 'profile-persona', 'args': {'name': 'teacher'}})
+        self.assertEqual((task, args), ('profile-persona', {'name': 'teacher'}))
+        from developer_core.jarvis_local.session import Denied
+        with self.assertRaises(Denied):
+            validate({'task': 'profile-persona', 'args': {'name': 'пират'}})
 
 
 if __name__ == '__main__':

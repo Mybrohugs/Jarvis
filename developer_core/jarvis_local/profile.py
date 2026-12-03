@@ -24,6 +24,9 @@ KIND_RU = {'hobby': 'увлечения', 'like': 'нравится', 'dislike':
 POLITE = re.compile(r'\b(пожалуйста|спасибо|благодарю|будь добр)\b', re.I)
 FRUSTRATED = re.compile(r'\b(не то|опять|снова не|да что ж|бесит|не работает|ну сколько можно|блин)\b', re.I)
 MAX_FACTS = 200
+# Named communication styles: "говори как учитель", "деловой режим", "обычный режим".
+# Persona overrides the learned adaptation; facts (numbers, names) stay untouched either way.
+PERSONAS = {'default': 'обычный режим', 'teacher': 'режим учителя', 'formal': 'деловой режим'}
 
 
 def _now():
@@ -91,6 +94,19 @@ class Profile:
         return {'status': 'PASS', 'speech': {'short': 'Понял, буду отвечать короче.',
                                              'detailed': 'Хорошо, буду отвечать подробнее.'}.get(style, 'Готово.')}
 
+    def set_persona(self, name):
+        """"говори как учитель" / "деловой режим" / "обычный режим" -> a named communication style."""
+        if name not in PERSONAS:
+            raise Denied('Стиль общения: ' + ', '.join(PERSONAS))
+        data = self.load()
+        data['persona'] = name
+        self.save(data)
+        self.ws.journal.record('profile-persona', 'PASS', name=name, rollback=[])
+        speech = {'default': 'Вернул обычный режим общения.',
+                  'teacher': 'Режим учителя: буду объяснять подробно и с поддержкой.',
+                  'formal': 'Деловой режим: кратко и по существу, без лишних слов.'}[name]
+        return {'status': 'PASS', 'speech': speech, 'persona': name}
+
     def forget(self, what=None):
         data = self.load()
         if not what or re.fullmatch(r'вс[её]( обо мне)?|всё', what.strip().lower()):
@@ -122,6 +138,8 @@ class Profile:
         style = {'short': 'Вы просили отвечать коротко.', 'detailed': 'Вы просили отвечать подробно.'}.get(data.get('style'))
         if style:
             parts.append(style)
+        if data.get('persona') not in (None, 'default'):
+            parts.append('Сейчас включён %s.' % PERSONAS.get(data['persona'], data['persona']))
         text = ' '.join(parts) or 'Пока я почти ничего о вас не знаю. Расскажите о себе: «запомни, что я люблю…».'
         return {'status': 'PASS', 'speech': text, 'facts': data['facts'], 'name': data.get('name'),
                 'style': data.get('style')}
@@ -186,8 +204,13 @@ class Profile:
         data = data or self.load()
         s = data['stats']
         short = data.get('style') == 'short' or (data.get('style') is None and s.get('avg_words', 5) < 2.5)
-        return {'address': data.get('name') or 'сэр', 'short': short, 'warm': s.get('polite', 0) > 0.3,
-                'frustrated': s.get('frustration', 0) > 0.4}
+        base = {'address': data.get('name') or 'сэр', 'short': short, 'warm': s.get('polite', 0) > 0.3,
+                'frustrated': s.get('frustration', 0) > 0.4, 'persona': data.get('persona', 'default')}
+        if base['persona'] == 'teacher':  # explains fully, warm and encouraging, never cut short
+            base.update(short=False, warm=True)
+        elif base['persona'] == 'formal':  # strictly business: terse, no warmth, no apologies
+            base.update(short=True, warm=False, frustrated=False)
+        return base
 
     def adapt(self, speech, data=None):
         """Rewrites a reply to the user's style. Keeps facts (numbers, names) untouched."""
@@ -201,4 +224,6 @@ class Profile:
             out = 'Понял, исправляюсь. ' + out
         elif p['warm'] and not p['short'] and not out.endswith('?'):
             out += ' Рад помочь.'
+        if p['persona'] == 'teacher' and not out.endswith('?'):
+            out += ' Если что-то непонятно — спрашивайте.'
         return out

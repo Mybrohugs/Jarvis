@@ -8,6 +8,9 @@ Protocol (feature 11): scenes are announced before they run and reported after.
 """
 from __future__ import annotations
 import argparse
+import json
+from pathlib import Path
+import re
 import numpy as np
 from .llm_planner import understand_smart
 from .phone_executor import ALLOWED as PHONE_ALLOWED, speech_for, validate
@@ -17,28 +20,61 @@ from .session import Denied, TrustedLocalSession
 
 RATE = 16000
 FRAME = 1280  # 80 ms, what openWakeWord expects
-READ_TASKS = ('status', 'doctor', 'briefing', 'media-status', 'audit', 'phone-queue', 'profile-show')
-WAKE_THRESHOLD = 0.5
+READ_TASKS = ('status', 'doctor', 'briefing', 'media-status', 'audit', 'phone-queue', 'profile-show',
+              'cal-events', 'translate', 'repeat-last', 'mac-battery', 'weather-now',
+              'zh-lesson', 'zh-quiz', 'zh-answer', 'zh-dialogue', 'zh-progress', 'zh-echo',
+              'money-add', 'money-sum', 'money-list', 'money-remove')
+WAKE_THRESHOLD = 0.15  # owner's voice peaks 0.19-0.42, room noise stays <= 0.07; lower = more sensitive
+BARGE_THRESHOLD = 0.45  # interrupting JARVIS mid-reply needs a loud clear wake: his own voice must not trip it
+FOLLOWUP_WINDOW = 10.0  # seconds of listening for a follow-up after each answer
+FOLLOWUP_MAX = 3  # turns without the wake word; then back to "Эй, Джарвис"
+STOP_WORDS = re.compile(r'^(?:стоп|хватит|всё|все|достаточно|отстань|замолчи|молчать|тихо)[.!]?$', re.I)
 
 
-def say(text, speak=fetch_speech, play=None):
+def speech_chunks(text, fetch=None):
+    """Answer text -> WAV chunks. [[zh:你好]] segments get the macOS Chinese voice, the rest JARVIS's."""
+    if fetch is None:
+        fetch = fetch_speech
+    from .chinese_tutor import ZH_SEG
+    if not ZH_SEG.search(text):
+        return [fetch(text)]
+    chunks, pos = [], 0
+    for m in ZH_SEG.finditer(text):
+        ru = text[pos:m.start()].strip(' .,—')
+        if ru:
+            chunks.append(fetch(ru))
+        try:
+            from .chinese_tutor import zh_audio
+            chunks.append(zh_audio(m.group(1)))
+        except Exception:
+            pass  # no Chinese voice available: the printed text still shows the hanzi
+        pos = m.end()
+    tail = text[pos:].strip(' .,—')
+    if tail:
+        chunks.append(fetch(tail))
+    return chunks
+
+
+def say(text, speak=None, play=None):
     """Speak with the user's JARVIS voice; fall back to silence (text is printed anyway)."""
-    print('JARVIS:', text, flush=True)
+    from .chinese_tutor import display
+    print('JARVIS:', display(text), flush=True)
     try:
-        data = speak(text)
+        chunks = speech_chunks(text, speak)
     except Exception:
         return False
     if play is None:
-        import winsound
-        play = lambda b: winsound.PlaySound(b, winsound.SND_MEMORY)  # noqa: E731
-    play(data)
+        from . import platforms
+        play = platforms.play_wav
+    for data in chunks:
+        play(data)
     return True
 
 
 def beep():
     try:
-        import winsound
-        winsound.Beep(880, 120)
+        from . import platforms
+        platforms.beep(880, 120)
     except Exception:
         pass
 
@@ -54,6 +90,23 @@ class VoiceAssistant:
         text = (text or '').strip()
         if len(text) < 2:
             return None
+        from .chinese_tutor import route as zh_route
+        zh = zh_route(self.router.ws.state, text)  # an active quiz/dialogue claims the next phrase
+        if zh:
+            try:
+                result = self.router.dispatch(zh[0], **zh[1])
+                answer = result.get('speech', 'Готово.')
+            except Denied as exc:
+                answer = 'Не получилось: %s.' % str(exc)[:80]
+            self.router.ws.journal.record('voice-command', 'PASS', tasks=[zh[0]], chars=len(text),
+                                          source='zh-mode', rollback=[])
+            try:
+                (self.router.ws.state / 'last_speech.json').write_text(
+                    json.dumps({'speech': answer}, ensure_ascii=False), encoding='utf-8')
+            except OSError:
+                pass
+            self.speak(answer)
+            return answer
         plan = self.planner(text)
         if plan['intent'] != 'plan':
             answer = 'Это я не выполняю.' if plan['intent'] == 'refused' else 'Не понял, повторите, пожалуйста.'
@@ -87,6 +140,27 @@ class VoiceAssistant:
             pass
         self.router.ws.journal.record('voice-command', 'PASS', tasks=[s['task'] for s in plan['steps']],
                                       chars=len(text), source=plan.get('source'), rollback=[])
+        try:  # «повтори» reads this back
+            (self.router.ws.state / 'last_speech.json').write_text(
+                json.dumps({'speech': answer}, ensure_ascii=False), encoding='utf-8')
+        except OSError:
+            pass
+        self.speak(answer)
+        return answer
+
+    def handle_echo(self, audio):
+        """Tone drill: the recording IS the answer (Russian STT of Chinese is useless, pitch is not)."""
+        from . import chinese_tutor
+        try:
+            answer = chinese_tutor.echo_check(self.router.ws.state, audio)['speech']
+        except Denied as exc:
+            answer = 'Не получилось: %s.' % str(exc)[:80]
+        self.router.ws.journal.record('voice-command', 'PASS', tasks=['zh-echo'], source='zh-echo', rollback=[])
+        try:  # «повтори» reads this back
+            (self.router.ws.state / 'last_speech.json').write_text(
+                json.dumps({'speech': answer}, ensure_ascii=False), encoding='utf-8')
+        except OSError:
+            pass
         self.speak(answer)
         return answer
 
@@ -105,6 +179,13 @@ class VoiceAssistant:
         if task == 'phone-queue':
             n = len(result.get('pending', []))
             return 'С телефона ждут %d запрос(а).' % n if n else 'Очередь пуста.'
+        if task == 'audit':
+            from .intent import NAMES
+            done = [NAMES.get(e.get('task', ''), e.get('task', '')) for e in result.get('entries', [])
+                    if e.get('status') == 'PASS' and e.get('task') != 'voice-command'][-6:]
+            return 'Последние действия: %s.' % '; '.join(done) if done else 'Журнал пока пуст.'
+        if task in ('cal-events', 'translate', 'repeat-last', 'mac-battery') or task.startswith(('zh-', 'money-')):
+            return result.get('speech', 'Готово.')
         return 'JARVIS на связи, всё работает.'
 
 
@@ -122,6 +203,14 @@ def record_phrase(stream_read, max_s=8.0, silence_s=0.8, min_s=0.6):
         if quiet >= silence_s and heard >= min_s:
             break
     return np.concatenate(frames)
+
+
+def followup_phrase(stream_read, window_s=FOLLOWUP_WINDOW):
+    """Listen for a follow-up after the answer: real speech within window_s, else None.
+    Same VAD as record_phrase, but a silent window ends the dialogue instead of recording."""
+    audio = record_phrase(stream_read, max_s=window_s, silence_s=window_s, min_s=0.3)
+    peak = float(np.abs(audio.astype(np.float32) / 32768).max()) if len(audio) else 0.0
+    return audio if peak > 0.012 else None
 
 
 class SoundDevicePlayer:
@@ -147,31 +236,62 @@ class SoundDevicePlayer:
         sd.stop()
 
 
+class AfplayPlayer:
+    """macOS: afplay runs in its own process — a Python callback stream crackles while the mic is read."""
+
+    def __init__(self):
+        self.proc, self.tmp = None, None
+
+    def play(self, data):
+        import subprocess
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as f:
+            f.write(data)
+            self.tmp = f.name
+        self.proc = subprocess.Popen(['afplay', self.tmp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def active(self):
+        if self.proc is not None and self.proc.poll() is not None:
+            self._cleanup()
+        return self.proc is not None
+
+    def stop(self):
+        if self.proc is not None:
+            self.proc.terminate()
+            self._cleanup()
+
+    def _cleanup(self):
+        self.proc = None
+        Path(self.tmp).unlink(missing_ok=True)
+
+
 class BargeInSpeaker:
     """Speaks while still listening: "Эй, Джарвис" during a reply stops it and starts a new command.
     Only the wake word interrupts (a plain "стоп" is too easily confused with JARVIS's own echo)."""
 
-    def __init__(self, read, wake, fetch=fetch_speech, player=None, threshold=WAKE_THRESHOLD):
+    def __init__(self, read, wake, fetch=fetch_speech, player=None, threshold=BARGE_THRESHOLD):
         self.read, self.wake, self.fetch = read, wake, fetch
         self.player = player or SoundDevicePlayer()
         self.threshold, self.interrupted = threshold, False
 
     def __call__(self, text):
-        print('JARVIS:', text, flush=True)
+        from .chinese_tutor import display
+        print('JARVIS:', display(text), flush=True)
         if self.interrupted:  # the owner already cut in: stay quiet until the next command
             return False
         try:
-            data = self.fetch(text)
+            chunks = speech_chunks(text, self.fetch)
         except Exception:
             return False
-        self.player.play(data)
-        while self.player.active():
-            if max(self.wake.predict(self.read()).values()) >= self.threshold:
-                self.player.stop()
-                self.wake.reset()
-                self.interrupted = True
-                print('(перебили)', flush=True)
-                break
+        for data in chunks:
+            self.player.play(data)
+            while self.player.active():
+                if max(self.wake.predict(self.read()).values()) >= self.threshold:
+                    self.player.stop()
+                    self.wake.reset()
+                    self.interrupted = True
+                    print('(перебили)', flush=True)
+                    return False
         return True
 
 
@@ -196,18 +316,20 @@ def main():
     stream = sd.InputStream(samplerate=RATE, channels=1, dtype='int16', blocksize=FRAME)
     stream.start()
     read = lambda: stream.read(FRAME)[0][:, 0].copy()  # noqa: E731
-    speaker = BargeInSpeaker(read, wake)
+    from . import platforms
+    speaker = BargeInSpeaker(read, wake, player=AfplayPlayer() if platforms.IS_MACOS else None)
     assistant = VoiceAssistant(a.workspace, speak=speaker)
+    from .chinese_tutor import echo_claims
     held = None
     if a.dictation_key:
         try:
-            import keyboard
+            from . import platforms
             from .dictation import Dictation
 
             dictation = Dictation(stt_text, assistant.router.ws.state, assistant.router.ws.journal)
-            held = lambda: keyboard.is_pressed(a.dictation_key)  # noqa: E731
-        except ImportError:
-            print('dictation off: pip install keyboard', flush=True)
+            held = platforms.hold_key(a.dictation_key)
+        except ImportError as exc:
+            print('dictation off: %s' % exc, flush=True)
     print('VOICE LOOP ready: say "Эй, Джарвис"' + (' | hold %s to dictate' % a.dictation_key.upper() if held else ''),
           flush=True)
     while True:
@@ -234,9 +356,32 @@ def main():
         text = stt_text(audio)
         print('ВЫ:', text, flush=True)
         try:
-            assistant.handle(text)
+            if echo_claims(assistant.router.ws.state, text):
+                assistant.handle_echo(audio)  # drill mode: the recording itself is the answer
+            else:
+                assistant.handle(text)
         except Exception as exc:
             print('voice error:', type(exc).__name__, str(exc)[:200], flush=True)
+        # Dialogue mode: a follow-up within a few seconds needs no wake word ("стоп"/"хватит" ends it).
+        for _ in range(FOLLOWUP_MAX):
+            extra = followup_phrase(read)
+            wake.reset()
+            if extra is None:
+                break
+            audio = extra.astype(np.float32) / 32768
+            text = stt_text(audio)
+            print('ВЫ (дальше):', text, flush=True)
+            if STOP_WORDS.match(text.strip().lower()) or len(text.strip()) < 2:
+                print('(диалог завершён)' if len(text.strip()) >= 2 else '(только шум)', flush=True)
+                break
+            try:
+                if echo_claims(assistant.router.ws.state, text):
+                    assistant.handle_echo(audio)
+                else:
+                    assistant.handle(text)
+            except Exception as exc:
+                print('voice error:', type(exc).__name__, str(exc)[:200], flush=True)
+                break
 
 
 if __name__ == '__main__':

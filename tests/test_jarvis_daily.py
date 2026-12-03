@@ -18,7 +18,9 @@ SUB = {'endpoint': 'https://web.push.apple.com/QXYZ', 'keys': {'p256dh': 'BA' * 
 
 def weather(url):
     if 'geocoding' in url:
-        return {'results': [{'name': 'Тула', 'latitude': 54.2, 'longitude': 37.6, 'timezone': 'Europe/Moscow',
+        from urllib.parse import parse_qs, urlsplit
+        name = parse_qs(urlsplit(url).query).get('name', ['Тула'])[0]
+        return {'results': [{'name': name, 'latitude': 54.2, 'longitude': 37.6, 'timezone': 'Europe/Moscow',
                              'country': 'Россия'}]}
     return {'current': {'temperature_2m': 6.6, 'weather_code': 61},
             'daily': {'temperature_2m_max': [9.2], 'temperature_2m_min': [2.1], 'precipitation_probability_max': [70]}}
@@ -62,7 +64,13 @@ class Daily(unittest.TestCase):
                    models=lambda: ['qwen3:8b'], keys={'Gemini': True, 'Claude': False})
         r = d.report()
         by = {c['name']: c['status'] for c in r['checks']}
-        self.assertEqual((by['Шлюз iPhone'], by['Голос'], by['Телевизор'], by['Tailscale']), ('PASS', 'FAIL', 'PASS', 'PASS'))
+        self.assertEqual((by['Шлюз iPhone'], by['Голос']), ('PASS', 'FAIL'))
+        from developer_core.jarvis_local import platforms
+        if platforms.IS_WINDOWS:
+            self.assertEqual((by['V8/Office'], by['Телевизор']), ('PASS', 'PASS'))
+        else:  # the Windows-only checks are not part of the Mac report at all
+            self.assertNotIn('V8/Office', by)
+            self.assertNotIn('Телевизор', by)
         self.assertEqual((by['Поиск'], by['Модели'], by['Ключи']), ('PASS', 'WARN', 'WARN'))
         fixes = {c['name']: c['fix'] for c in r['checks']}
         self.assertEqual(fixes['Модели'], 'ollama pull qwen2.5vl:3b')
@@ -90,6 +98,20 @@ class Daily(unittest.TestCase):
         out = Briefing(self.router, fetch=broken).build()
         self.assertIn('город не задан', out['text'])
 
+    def test_weather_now(self):
+        b = Briefing(self.router, fetch=weather)
+        with self.assertRaises(ValueError):
+            b.weather_now()  # no city set yet
+        b.set_city('Тула')
+        out = b.weather_now()
+        self.assertEqual(out['status'], 'PASS')
+        self.assertIn('Тула сейчас плюс 7 градусов, небольшой дождь.', out['speech'])
+        asked = b.weather_now('в Москве')  # another city: geocoded on the fly, config untouched
+        self.assertIn('сейчас плюс 7 градусов', asked['speech'])
+        self.assertEqual(b.config()['city'], 'Тула')  # the saved city stays
+        with self.assertRaises(ValueError):
+            Briefing(self.router, fetch=lambda url: {'results': []}).weather_now('Несуществующий-град')
+
     def test_schedule_runs_briefing_once_and_pushes(self):
         Push(self.router.ws).add_subscription(SUB)
         self.router.push.notify = lambda t, b, u: self.sent.append((t, u))
@@ -99,6 +121,58 @@ class Daily(unittest.TestCase):
         ex.scheduled(datetime.datetime(2026, 10, 28, 8, 30))
         self.assertEqual([t for t, u in self.sent], ['Утренний брифинг'])
         self.assertEqual(self.sent[0][1], '/?briefing=1')
+
+
+class DoctorPlatform(unittest.TestCase):
+    def test_v8_is_a_windows_only_check_on_the_mac(self):
+        from developer_core.jarvis_local import platforms
+        if platforms.IS_WINDOWS:
+            self.skipTest('macOS-only assertion')
+        status, detail, fix = Doctor(object()).v8()
+        self.assertEqual(status, 'WARN')  # not FAIL: the V9 bridge is the Windows tree's part
+        self.assertIn('не применим', detail)
+        self.assertIsNone(fix)
+
+    def test_tv_without_module_is_warn_not_fail(self):
+        class TV:
+            def state(self):
+                raise ModuleNotFoundError("No module named 'developer_core.sony_bravia'")
+
+        class Media:
+            tv = TV()
+
+        class Router:
+            media = Media()
+
+        status, detail, fix = Doctor(Router()).tv()
+        self.assertEqual(status, 'WARN')  # not FAIL: the Sony bridge is absent on this device
+        self.assertIn('не установлен', detail)
+        self.assertIsNone(fix)
+
+    def test_tailscale_funnel_is_pass(self):
+        from developer_core.jarvis_local import doctor as doc
+        orig = doc._funnel_host
+        doc._funnel_host = lambda: 'x.ts.net'
+        self.addCleanup(setattr, doc, '_funnel_host', orig)
+        from types import SimpleNamespace
+
+        def fake_run(cmd, **kw):
+            self.assertEqual(cmd[0], 'dig')  # Funnel is proven by public DNS, not the GUI-bound CLI
+            return SimpleNamespace(stdout='185.40.234.55\n')
+
+        status, detail, fix = Doctor(object(), run=fake_run).tailscale()
+        self.assertEqual(status, 'PASS')  # Funnel is the designed iPhone path, not a defect
+        self.assertIn('Funnel', detail)
+        self.assertIsNone(fix)
+
+    def test_tailscale_probe_failure_is_warn_not_fail(self):
+        def bad_run(cmd, **kw):
+            raise OSError('no such process')
+
+        status, detail, fix = Doctor(object(), run=bad_run).tailscale()
+        self.assertEqual(status, 'WARN')  # a broken probe must not cry for attention
+        self.assertIn('не удалось', detail)
+        self.assertIsNone(fix)
 
 
 if __name__ == '__main__':

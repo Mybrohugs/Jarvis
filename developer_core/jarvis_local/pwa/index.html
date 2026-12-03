@@ -35,6 +35,7 @@
   </header>
   <nav>
     <button data-tab="station" class="tab on">Станция</button>
+    <button data-tab="dialogue" class="tab">Диалог</button>
     <button data-tab="summary" class="tab">Сводка</button>
     <button data-tab="queue" class="tab">Очередь</button>
     <button data-tab="audit" class="tab">Журнал</button>
@@ -49,6 +50,7 @@
       <div class="readout br"><b id="lat">--</b><span>ms</span></div>
     </div>
     <div id="state" class="label hud">нажмите и говорите</div>
+    <div id="macstat" class="macstat hud" aria-live="polite"></div>
     <p id="reply" class="reply" aria-live="polite"></p>
     <div id="extra" class="extra"></div>
     <form id="ask" class="askbar">
@@ -62,6 +64,7 @@
     </form>
   </section>
 
+  <section id="dialogue" class="pane" hidden><ul id="dialogue-list" class="list dialogue"></ul></section>
   <section id="summary" class="pane" hidden><div id="summary-body" class="cards"></div></section>
   <section id="queue" class="pane" hidden><ul id="queue-list" class="list"></ul></section>
   <section id="audit" class="pane" hidden><ul id="audit-list" class="list"></ul></section>
@@ -92,6 +95,7 @@
     <h2 class="hud">Звук</h2>
     <label class="check"><input id="speak" type="checkbox" checked> Озвучивать ответы</label>
     <label class="check"><input id="jarvisvoice" type="checkbox" checked> Голос JARVIS (с компьютера)</label>
+    <label class="check"><input id="dialog" type="checkbox"> Режим диалога: слушать после ответа</label>
     <label class="check"><input id="awake" type="checkbox"> Экран не гаснет</label>
     <button id="soundtest" type="button" class="wide">Проверить звук</button>
     <h2 class="hud">Уведомления</h2>

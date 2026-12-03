@@ -21,22 +21,25 @@ V8_READY = ((DEFAULT_V8 / '.venv-ufo-v8' / 'Scripts' / 'python.exe').is_file()
 
 class RussianCommandSet(unittest.TestCase):
     def test_every_command(self):
+        from unittest import mock
         failures = []
-        for case in CASES:
-            plan = understand(case['say'])
-            if plan['intent'] != case['intent']:
-                failures.append((case['say'], 'intent', plan))
-                continue
-            if case['intent'] != 'plan':
-                continue
-            tasks = [s['task'] for s in plan['steps']]
-            if tasks != case['tasks']:
-                failures.append((case['say'], 'tasks', tasks))
-                continue
-            for want, step in zip(case.get('args', []), plan['steps']):
-                for k, v in want.items():
-                    if step['args'].get(k) != v:
-                        failures.append((case['say'], k, step['args'].get(k)))
+        # home routines map regardless of whether THIS machine has the Yandex keys
+        with mock.patch('developer_core.jarvis_local.intent._yandex_configured', lambda: True):
+            for case in CASES:
+                plan = understand(case['say'])
+                if plan['intent'] != case['intent']:
+                    failures.append((case['say'], 'intent', plan))
+                    continue
+                if case['intent'] != 'plan':
+                    continue
+                tasks = [s['task'] for s in plan['steps']]
+                if tasks != case['tasks']:
+                    failures.append((case['say'], 'tasks', tasks))
+                    continue
+                for want, step in zip(case.get('args', []), plan['steps']):
+                    for k, v in want.items():
+                        if step['args'].get(k) != v:
+                            failures.append((case['say'], k, step['args'].get(k)))
         self.assertEqual(failures, [], json.dumps(failures, ensure_ascii=False, indent=1))
         print('\nRU_COMMAND_SET=%d/%d' % (len(CASES) - len(failures), len(CASES)))
 

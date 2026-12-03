@@ -145,13 +145,21 @@ def build(voice, port):
             self._send(404, {'error': 'not found'})
 
         def do_POST(self):
-            if self.path != '/speak' or self.headers.get('Host') not in ('127.0.0.1:%d' % port, 'localhost:%d' % port):
+            if self.path not in ('/speak', '/voice') or \
+                    self.headers.get('Host') not in ('127.0.0.1:%d' % port, 'localhost:%d' % port):
                 return self._send(404, {'error': 'not found'})
             try:
                 n = int(self.headers.get('Content-Length', '0'))
                 if not 0 < n <= 8192:  # 1000 Cyrillic chars as \uXXXX JSON ~ 6 KB
                     raise ValueError('body size')
                 data = json.loads(self.rfile.read(n).decode('utf-8'))
+                if self.path == '/voice':  # the command «смени голос»: engines without set_voice say so
+                    if not hasattr(voice, 'set_voice'):
+                        raise ValueError('voice switching is not supported by this engine')
+                    name = data.get('voice')
+                    if not isinstance(name, str) or not 1 <= len(name) <= 40:
+                        raise ValueError('bad voice')
+                    return self._send(200, voice.set_voice(name))
                 text = data.get('text')
                 if not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_TEXT:
                     raise ValueError('text must be 1..%d characters' % MAX_TEXT)

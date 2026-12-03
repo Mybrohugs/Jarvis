@@ -18,7 +18,9 @@ WEEKDAYS = {'понедельник': 0, 'вторник': 1, 'среду': 2, '
             'субботу': 5, 'суббота': 5, 'воскресенье': 6}
 DAY_NAMES = ['понедельник', 'вторник', 'среду', 'четверг', 'пятницу', 'субботу', 'воскресенье']
 MAX_ITEMS = 100
-TRIGGER = re.compile(r'^(?:джарвис,?\s*)?(напомни|напоминай|поставь таймер|таймер|засеки)\b', re.I)
+TRIGGER = re.compile(r'^(?:(?:джарвис|арвис)[.,]?\s*)?(?:ты\s+можешь\s+)?(напомни|напоминай|поставь таймер|таймер|засеки|'
+                     r'(?:запиши|записать|добавь|внеси|создай|поставь)\s+(?:мне\s+)?'
+                     r'(?:в\s+календар\w*|событи\w*|напоминан\w+(?:\s+в\s+календар\w+)?))\b', re.I)
 
 
 def _num(word):
@@ -26,8 +28,8 @@ def _num(word):
 
 
 def _clean(text):
-    text = re.sub(r'^(?:мне\s+)?(?:,\s*)?(?:что(?:бы)?|о том,? что|про|о)\s+', '', text.strip(' ,.'), flags=re.I)
-    return text.strip(' ,.')[:200]
+    text = re.sub(r'^(?:мне\s+)?(?:,\s*)?(?:что(?:бы)?|о том,? что|про|о)\s+', '', text.strip(' ,.!?'), flags=re.I)
+    return text.strip(' ,.!?')[:200]
 
 
 def _at(now, hh, mm):
@@ -44,6 +46,7 @@ def parse(phrase, now=None):
         return None
     rest = p[m.end():].strip(' ,')
     rest = re.sub(r'^мне\s+', '', rest, flags=re.I)
+    rest = re.sub(r'^(?:что(?:бы)?|о том,? что|про|о)\s+', '', rest, flags=re.I)  # "запиши в календарь, что завтра …"
     if m.group(1).lower() in ('поставь таймер', 'таймер', 'засеки'):
         t = re.match(r'(?:на\s+)?(\d+|\w+)\s*(минут\w*|мин|час\w*|секунд\w*|сек)\b(.*)$', rest, re.I)
         if not t or _num(t.group(1)) is None:
@@ -85,8 +88,22 @@ def parse(phrase, now=None):
                 due += datetime.timedelta(days=1)
             return {'text': _clean(t.group(4)) or 'Напоминание', 'due': due, 'repeat': 'weekly:%d' % wd}
         return {'text': _clean(t.group(4)) or 'Напоминание', 'due': _at(now, hh, mm), 'repeat': 'daily'}
-    # "завтра в 9 …" / "в 18:30 …" / "сегодня в 7 вечера …"
-    t = re.match(r'(завтра|сегодня)?\s*в\s+(\d{1,2})(?:[:.](\d{2}))?(?:\s*(час\w*|утра|вечера|дня))?\s*(.*)$', rest, re.I)
+    # "в пятницу в 10:00 …" (one-off weekday)
+    t = re.match(r'(?:в\s+)?(' + '|'.join(WEEKDAYS) + r')\s+(?:у\s+меня\s+)?в\s+(\d{1,2})(?:[:.](\d{2}))?'
+                 r'(?:\s*(час\w*|утра|вечера|дня))?\s*(.*)$', rest, re.I)
+    if t:
+        hh, mm = int(t.group(2)), int(t.group(3) or 0)
+        if (t.group(4) or '').lower() in ('вечера', 'дня') and hh < 12:
+            hh += 12
+        if not (0 <= hh < 24 and 0 <= mm < 60):
+            return None
+        wd = WEEKDAYS[t.group(1).lower()]
+        due = _at(now, hh, mm)
+        while due.weekday() != wd:
+            due += datetime.timedelta(days=1)
+        return {'text': _clean(t.group(5)) or 'Напоминание', 'due': due, 'repeat': None}
+    # "завтра в 9 …" / "в 18:30 …" / "сегодня в 7 вечера …" / "завтра у меня в 9:40 …"
+    t = re.match(r'(завтра|сегодня)?\s*(?:у\s+меня\s+)?в\s+(\d{1,2})(?:[:.](\d{2}))?(?:\s*(час\w*|утра|вечера|дня))?\s*(.*)$', rest, re.I)
     if t:
         hh, mm = int(t.group(2)), int(t.group(3) or 0)
         if (t.group(4) or '').lower() in ('вечера', 'дня') and hh < 12:

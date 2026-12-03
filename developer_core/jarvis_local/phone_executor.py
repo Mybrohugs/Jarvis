@@ -8,6 +8,7 @@ Everything else stays in the queue for a person at the PC.
 from __future__ import annotations
 import argparse
 import collections
+import json
 import time
 from .pwa_gateway import PhoneQueue
 from .router import UnifiedTaskRouter
@@ -25,6 +26,25 @@ ALLOWED = ('media-volume', 'media-mute', 'media-scene',
            'excel-summary', 'excel-column', 'excel-find', 'excel-open',  # read tables, open one; edits at the PC
            'doc-read', 'doc-find', 'doc-open',  # documents: read and open; edits, PDFs and retelling at the PC
            'app-open', 'file-open', 'desktop-show', 'windows-list',  # allowlisted apps, folders, sites
+           'briefing', 'briefing-city', 'weather-now',  # morning summary; live weather; city is the owner's setting
+           'doctor',  # read-only self-check; the spoken answer is the summary
+           'mac-volume', 'mac-mute', 'mac-screenshot', 'mac-type',  # this Mac: sound, screen, typing
+           'music-play',  # SearXNG -> a YouTube link opened in the browser
+           'list-add', 'list-show', 'list-remove', 'list-clear',  # named lists: text only, never executed
+           'cal-events', 'note-create',  # Calendar.app read / Notes.app create (macOS)
+           'mac-battery', 'mac-wifi', 'mac-dark',  # this Mac: battery read, Wi-Fi, appearance
+           'translate', 'repeat-last',  # local model translation; repeat the last answer
+           'zh-lesson', 'zh-quiz', 'zh-answer', 'zh-dialogue', 'zh-progress',  # Chinese teacher (local state/LLM)
+           'zh-echo',  # tone drill: start/stop/note; the mic check itself runs in the voice loop
+           'money-add', 'money-sum', 'money-list', 'money-remove',  # the user's own expense notes, local JSON
+           'profile-persona',  # named communication style, the user's own setting
+           'voice-set',  # switch the JARVIS voice on this Mac's voice server
+           'scan-inbox',  # OCR of phone-inbox photos into Documents/JARVIS; copies only, originals stay
+           'watch-add', 'watch-list', 'watch-remove', 'watch-check',  # watchers: list + SearXNG, push only
+           'idea-add', 'idea-list',  # voice notepad: local JSON + Notes.app
+           'mail-digest',  # unread senders/subjects only, Mail.app read-only
+           'code-write', 'code-explain',  # scripts land in the workspace and are never run
+           'improve-report',  # self-review report; nothing changes by itself
            'chat-reply')  # greetings: a fixed reply
 PROFILE_KINDS = ('name', 'hobby', 'like', 'dislike', 'fact')
 
@@ -42,10 +62,146 @@ def validate(auto):
     if not isinstance(auto, dict) or auto.get('task') not in ALLOWED or not isinstance(auto.get('args'), dict):
         raise Denied('Not an allowlisted phone command')
     task, args = auto['task'], auto['args']
+    if task in ('briefing', 'mac-screenshot'):
+        if args:
+            raise Denied('No arguments expected')
+        return task, {}
+    if task == 'briefing-city':
+        if set(args) != {'city'} or not isinstance(args['city'], str) or not 2 <= len(args['city']) <= 60:
+            raise Denied('Bad city')
+        return task, {'city': args['city']}
+    if task == 'weather-now':
+        if set(args) != {'city'} or not isinstance(args['city'], str) or len(args['city']) > 60:
+            raise Denied('Bad city')
+        return task, {'city': args['city'].strip()}
+    if task == 'mac-volume':
+        if not args:
+            return task, {}
+        if set(args) == {'level'} and type(args['level']) is int and 0 <= args['level'] <= 100:
+            return task, {'level': args['level']}
+        if set(args) == {'delta'} and type(args['delta']) is int and 1 <= abs(args['delta']) <= 50:
+            return task, {'delta': args['delta']}
+        raise Denied('Bad mac volume')
+    if task == 'mac-mute':
+        if set(args) != {'on'} or type(args['on']) is not bool:
+            raise Denied('Bad mute arguments')
+        return task, {'on': args['on']}
+    if task == 'mac-type':
+        if set(args) != {'text'} or not isinstance(args['text'], str) or not 1 <= len(args['text']) <= 2000:
+            raise Denied('Bad type text')
+        return task, {'text': args['text']}
+    if task == 'music-play':
+        if set(args) != {'query'} or not isinstance(args['query'], str) or not 2 <= len(args['query']) <= 200:
+            raise Denied('Bad music query')
+        return task, {'query': args['query']}
+    if task in ('list-add', 'list-remove'):
+        if set(args) != {'name', 'item'} or not isinstance(args['name'], str) or not isinstance(args['item'], str) \
+                or not 1 <= len(args['name']) <= 40 or not 1 <= len(args['item']) <= 200:
+            raise Denied('Bad list command')
+        return task, {'name': args['name'], 'item': args['item']}
+    if task in ('list-show', 'list-clear'):
+        if set(args) - {'name'} or not isinstance(args.get('name', ''), str) or len(args.get('name', '')) > 40:
+            raise Denied('Bad list name')
+        return task, {'name': args.get('name', '')}
+    if task == 'cal-events':
+        if set(args) - {'day'} or args.get('day', 'today') not in ('today', 'tomorrow'):
+            raise Denied('Bad calendar day')
+        return task, {'day': args.get('day', 'today')}
+    if task == 'note-create':
+        if set(args) != {'text'} or not isinstance(args['text'], str) or not 1 <= len(args['text']) <= 2000:
+            raise Denied('Bad note text')
+        return task, {'text': args['text']}
+    if task in ('mac-battery', 'repeat-last', 'doctor'):
+        if args:
+            raise Denied('No arguments expected')
+        return task, {}
+    if task in ('mac-wifi', 'mac-dark'):
+        if set(args) != {'on'} or type(args['on']) is not bool:
+            raise Denied('Bad on/off')
+        return task, {'on': args['on']}
+    if task == 'translate':
+        if set(args) != {'text', 'lang'} or not isinstance(args['text'], str) \
+                or not 1 <= len(args['text']) <= 300 or args['lang'] not in ('en', 'ru'):
+            raise Denied('Bad translate command')
+        return task, {'text': args['text'], 'lang': args['lang']}
+    if task == 'zh-lesson':
+        if set(args) - {'count'} or ('count' in args and
+                                     (type(args['count']) is not int or not 1 <= args['count'] <= 10)):
+            raise Denied('Bad zh-lesson')
+        return task, {'count': args.get('count', 5)}
+    if task == 'zh-quiz':
+        if set(args) - {'action'} or args.get('action', 'start') not in ('start', 'stop'):
+            raise Denied('Bad zh-quiz')
+        return task, {'action': args.get('action', 'start')}
+    if task == 'zh-answer':
+        if set(args) != {'text'} or not isinstance(args['text'], str) or not 1 <= len(args['text']) <= 200:
+            raise Denied('Bad zh-answer')
+        return task, {'text': args['text']}
+    if task == 'zh-dialogue':
+        if set(args) - {'text'} or not isinstance(args.get('text', ''), str) or len(args.get('text', '')) > 300:
+            raise Denied('Bad zh-dialogue')
+        return task, {'text': args.get('text', '')}
+    if task == 'zh-progress':
+        if args:
+            raise Denied('No arguments expected')
+        return task, {}
+    if task == 'zh-echo':
+        if set(args) - {'action'} or args.get('action', 'start') not in ('start', 'stop', 'note'):
+            raise Denied('Bad zh-echo')
+        return task, {'action': args.get('action', 'start')}
     if task == 'chat-reply':
-        if set(args) != {'kind'} or args['kind'] not in ('greet', 'how', 'thanks', 'bye'):
+        if set(args) != {'kind'} or args['kind'] not in ('greet', 'how', 'thanks', 'bye', 'stop'):
             raise Denied('Bad chat reply')
         return task, {'kind': args['kind']}
+    if task == 'money-add':
+        if set(args) != {'amount', 'note'} or not isinstance(args['amount'], str) \
+                or not 1 <= len(args['amount']) <= 12 or not isinstance(args['note'], str) \
+                or len(args['note']) > 120:
+            raise Denied('Bad expense')
+        return task, {'amount': args['amount'], 'note': args['note']}
+    if task in ('money-sum', 'money-list'):
+        if set(args) != {'period'} or args['period'] not in ('today', 'yesterday', 'week', 'month', 'all'):
+            raise Denied('Bad money period')
+        return task, {'period': args['period']}
+    if task == 'money-remove':
+        if args:
+            raise Denied('No arguments expected')
+        return task, {}
+    if task == 'profile-persona':
+        if set(args) != {'name'} or args['name'] not in ('default', 'teacher', 'formal'):
+            raise Denied('Bad persona')
+        return task, {'name': args['name']}
+    if task == 'voice-set':
+        from .gemini_voice import VOICES
+        if set(args) != {'voice'} or not isinstance(args['voice'], str) or args['voice'] not in VOICES + ('default',):
+            raise Denied('Bad voice')
+        return task, {'voice': args['voice']}
+    if task in ('scan-inbox', 'watch-list', 'watch-check', 'idea-list', 'mail-digest', 'improve-report'):
+        if args:
+            raise Denied('No arguments expected')
+        return task, {}
+    if task == 'watch-add':
+        if set(args) != {'query', 'target'} or not isinstance(args['query'], str) \
+                or not 2 <= len(args['query']) <= 200 or type(args['target']) is not int \
+                or not 0 <= args['target'] <= 10 ** 8:
+            raise Denied('Bad watch')
+        return task, {'query': args['query'], 'target': args['target']}
+    if task == 'watch-remove':
+        if set(args) != {'query'} or not isinstance(args['query'], str) or len(args['query']) > 200:
+            raise Denied('Bad watch remove')
+        return task, {'query': args['query']}
+    if task == 'idea-add':
+        if set(args) != {'text'} or not isinstance(args['text'], str) or not 1 <= len(args['text']) <= 2000:
+            raise Denied('Bad idea')
+        return task, {'text': args['text']}
+    if task == 'code-write':
+        if set(args) != {'spec'} or not isinstance(args['spec'], str) or not 2 <= len(args['spec']) <= 500:
+            raise Denied('Bad code spec')
+        return task, {'spec': args['spec']}
+    if task == 'code-explain':
+        if set(args) != {'text'} or not isinstance(args['text'], str) or not 2 <= len(args['text']) <= 2000:
+            raise Denied('Bad explain text')
+        return task, {'text': args['text']}
     if task == 'profile-remember':
         if set(args) != {'kind', 'text'} or args['kind'] not in PROFILE_KINDS or not isinstance(args['text'], str) \
                 or not 1 <= len(args['text']) <= 200:
@@ -193,8 +349,13 @@ def validate(auto):
 
 def speech_for(task, result):
     after = result.get('after') or {}
+    if task == 'doctor':
+        return result.get('summary') or 'Готово.'
     if task == 'media-scene' or task.startswith(('pc-', 'profile-', 'reminder-', 'music', 'home-', 'screen-', 'web-', 'chat-',
-                                                  'app-', 'file-open', 'desktop-', 'windows-list')):
+                                                  'app-', 'file-open', 'desktop-', 'windows-list', 'mac-', 'list-',
+                                                  'cal-', 'note-', 'translate', 'repeat-', 'zh-', 'money-',
+                                                  'voice-', 'briefing', 'weather-', 'scan-', 'watch-', 'idea-',
+                                                  'mail-', 'code-', 'improve-')):
         return result.get('speech') or 'Готово.'
     if result.get('status') != 'PASS':
         return 'Команда отправлена, но телевизор не подтвердил результат.'
@@ -213,16 +374,31 @@ class PhoneExecutor:
 
     def interpret(self, item):
         """Feature 6 for the phone: plan free speech; run it only if EVERY step is allowlisted."""
+        from .chinese_tutor import display, route as zh_route
+        zh = zh_route(self.router.ws.state, item['text'])  # an active quiz/dialogue claims the next phrase
+        if zh:
+            try:
+                task, args = validate({'task': zh[0], 'args': zh[1]})
+                text = display(speech_for(task, self.router.dispatch(task, **args)))
+            except (Denied, OSError, ValueError) as exc:
+                text = 'Не получилось: ' + str(exc)[:120]
+            self._remember(text)
+            self.queue.close(item['id'], 'done', text, origin='phone-executor')
+            return
         from .llm_planner import understand_smart
         plan = understand_smart(item['text'], **({'chat': self.chat} if self.chat else {}))
         if plan['intent'] != 'plan':
+            if plan['intent'] == 'unknown':
+                from . import missed
+                missed.record(self.router.ws, item['text'], plan)  # weekly self-review reads these
             self.queue.note(item['id'], 'Не понял команду. Запрос оставлен в очереди для компьютера.'
                             if plan['intent'] == 'unknown' else 'Это нельзя: ' + plan.get('reason', '')[:120])
             return
         try:
             checked = [validate({'task': s['task'], 'args': s['args']}) for s in plan['steps']]
         except Denied:
-            self.queue.note(item['id'], 'План: %s. Нужно подтверждение за компьютером.' % plan['summary'][:200])
+            self.queue.note(item['id'], 'План: %s. Эта задача выполняется только на компьютере — '
+                            'запрос оставлен в очереди.' % plan['summary'][:160])
             return
         speech = []
         if not self.allow_rate():
@@ -231,9 +407,9 @@ class PhoneExecutor:
         try:
             for task, args in checked:
                 speech.append(speech_for(task, self.router.dispatch(task, **self.capped(task, args))))
-            self.queue.close(item['id'], 'done',
-                             self.personal(item['text'], [label(t, a) for t, a in checked], ' '.join(speech)),
-                             origin='phone-executor')
+            text = display(self.personal(item['text'], [label(t, a) for t, a in checked], ' '.join(speech)))
+            self._remember(text)
+            self.queue.close(item['id'], 'done', text, origin='phone-executor')
         except (Denied, OSError, ValueError) as exc:
             self.queue.close(item['id'], 'failed', 'Не получилось: ' + str(exc)[:120], origin='phone-executor')
 
@@ -256,8 +432,9 @@ class PhoneExecutor:
                 task, args = validate(item['auto'])
                 args = self.capped(task, args)
                 result = self.router.dispatch(task, **args)
-                self.queue.close(item['id'], 'done', self.personal(item['text'], [label(task, args)],
-                                                                   speech_for(task, result)),
+                spoken = self.personal(item['text'], [label(task, args)], speech_for(task, result))
+                self._remember(spoken)
+                self.queue.close(item['id'], 'done', spoken,
                                  origin='phone-executor', link=result.get('link'), text=result.get('text'))
             except (Denied, OSError, ValueError) as exc:
                 self.queue.close(item['id'], 'failed', 'Не получилось: ' + str(exc)[:120], origin='phone-executor')
@@ -304,6 +481,14 @@ class PhoneExecutor:
     def heartbeat(self):
         (self.router.ws.state / 'executor_heartbeat.txt').write_text('%.0f' % time.time(), encoding='ascii')
 
+    def _remember(self, speech):
+        """The last spoken answer, so a later «повтори» can read it back (voice loop writes the same file)."""
+        try:
+            (self.router.ws.state / 'last_speech.json').write_text(
+                json.dumps({'speech': speech, 'utc': time.time()}, ensure_ascii=False), encoding='utf-8')
+        except OSError:
+            pass
+
     def scheduled(self, now=None):
         """Feature 4/5: morning briefing at the configured time + hourly doctor alerts (push)."""
         import datetime
@@ -320,6 +505,16 @@ class PhoneExecutor:
         except (OSError, ValueError):
             pass
         today = now.strftime('%Y-%m-%d')
+        if s.get('watch_hour') != now.strftime('%Y-%m-%d %H'):
+            s['watch_hour'] = now.strftime('%Y-%m-%d %H')
+            state.write_text(json.dumps(s), encoding='utf-8')
+            try:
+                from .watchers import Watchers, check_all
+                if Watchers(self.router.ws.state).items():  # no watches: no search traffic at all
+                    for h in check_all(self.router.ws.state)[:3]:
+                        self._push('JARVIS: отслеживание', h['speech'][:180], '/')
+            except Exception:
+                pass  # offline / SearXNG down: the watches simply wait for the next hour
         if now.strftime('%H:%M') >= cfg_time and s.get('briefing_day') != today and now.hour < 12:
             s['briefing_day'] = today
             state.write_text(json.dumps(s), encoding='utf-8')

@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from developer_core.jarvis_local import mac_status
 from developer_core.jarvis_local import pwa_gateway
 from developer_core.jarvis_local.pwa_gateway import PhoneQueue, build
 from developer_core.jarvis_local.workspace import Workspace
@@ -95,6 +96,41 @@ class PWATests(unittest.TestCase):
         self.assertEqual(q.close(item['id'], 'done')['status'], 'done')
         with self.assertRaises(ValueError):
             q.close(item['id'], 'done')
+
+    def test_dialogue_history_recorded_and_newest_first(self):
+        self.req('POST', '/api/say', {'text': 'статус'})
+        self.req('POST', '/api/say', {'text': 'очередь'})
+        r, raw = self.req('GET', '/api/history')
+        self.assertEqual(r.status, 200)
+        items = json.loads(raw)['items']
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]['q'], 'очередь')  # newest first
+        self.assertEqual(set(items[0]), {'utc', 'q', 'a'})  # nothing else leaves the Mac
+        self.assertTrue(items[0]['a'])
+
+    def test_history_requires_auth(self):
+        self.assertEqual(self.req('GET', '/api/history', token=None)[0].status, 401)
+
+    def test_mac_status_is_read_only_json(self):
+        r, raw = self.req('GET', '/api/mac-status')
+        self.assertEqual(r.status, 200)
+        data = json.loads(raw)
+        self.assertEqual(data['status'], 'PASS')
+        self.assertIn('available', data)
+        if data['available']:
+            self.assertIn('battery', data)
+            self.assertIn('sound', data)
+
+    def test_mac_status_last_music_from_journal(self):
+        class FakeJournal:
+            def entries(self):
+                return [{'task': 'music-play', 'status': 'PASS', 'args': {'query': 'металлику'}},
+                        {'task': 'media-volume', 'status': 'PASS', 'args': {'level': 30}}]
+
+        class FakeWs:
+            journal = FakeJournal()
+
+        self.assertEqual(mac_status._last_music_request(FakeWs()), 'металлику')
 
     def test_gateway_cannot_reach_executors(self):
         tree = ast.parse(Path(pwa_gateway.__file__).read_text(encoding='utf-8'))
